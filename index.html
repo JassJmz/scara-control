@@ -7,7 +7,8 @@
 <meta name="theme-color" content="#0d0e10">
 <title>DUM-E · SCARA</title>
 <!--
-  Última modificación: 2026-11-30 — rediseño igual a la interfaz de la compu: robot 3D a pantalla completa
+  Última modificación: 2026-12-01 — música de fondo (la eliges del iPhone una vez, se guarda en el teléfono;
+  baja sola mientras habla Jarvis). Antes, 2026-11-30 — rediseño igual a la interfaz de la compu: robot 3D a pantalla completa
   (modelo de Claude Design con materiales industriales), paneles translúcidos encima, mover el robot tocando
   el modelo (punta / proximal / distal / Z / muñeca / abrir-cerrar), 3D en vivo con el robot y animación de
   ensamble con la voz de Jarvis.
@@ -59,6 +60,8 @@
   .pill.on .dot { background: var(--ok); } .pill.on { color: var(--ok); }
   .pill.busy .dot { background: var(--warn); } .pill.busy { color: var(--warn); }
   #top button.small { min-height: 32px; padding: 5px 10px; font-size: 11.5px; }
+  #top #btnMusic { padding: 5px 9px; }
+  #top #btnMusic.on { background: rgba(18, 65, 75, 0.85); color: #8ff0ff; border-color: #35c8dc; }
   #top { padding: 8px 10px; }
   .chiprow { display: flex; align-items: center; gap: 6px; margin-top: 6px; overflow-x: auto; scrollbar-width: none; }
   .chiprow::-webkit-scrollbar { display: none; }
@@ -181,6 +184,7 @@
       <span style="flex:1"></span>
       <button id="btnConnect" class="accent small">CONECTAR</button>
       <button id="btnHome" class="small" disabled>HOME</button>
+      <button id="btnMusic" class="small" title="Música">♪</button>
     </div>
     <div class="chiprow"><small>CÁMARA</small>
       <div class="seg" id="segCam">
@@ -276,6 +280,8 @@
         <div class="chips" style="margin-top:6px">
           <button data-cmd="?">? estado</button><button data-cmd="v">v velocidad</button><button data-cmd="x">home X</button>
         </div>
+        <div class="row" style="margin-top:6px"><button id="btnPickSong">♪ ELEGIR CANCIÓN</button></div>
+        <input id="songFile" type="file" accept="audio/*" style="display:none">
       </div>
     </div>
   </div>
@@ -1017,10 +1023,70 @@ $("tapStart").onclick = $("start").onclick = () => {
   introAudio.currentTime = 0; introAudio.play().catch(() => {});
   homeAudio.muted = true;   // iOS: hay que "desbloquear" cada audio con un toque
   homeAudio.play().then(() => { homeAudio.pause(); homeAudio.currentTime = 0; homeAudio.muted = false; }).catch(() => { homeAudio.muted = false; });
+  audioCtx();
+  songGet().then(b => { if (b) playSong(b); });   // si ya elegiste canción, suena desde la entrada (bajita mientras habla Jarvis)
   startIntro();
 };
 $("intro").style.pointerEvents = "none";
 document.addEventListener("pointerdown", () => { if (intro && intro.t > 0.6) { introAudio.pause(); endIntro(); } }, true);
+
+// ============================================================================
+//  MÚSICA DE FONDO: la canción la eliges del iPhone una vez y se guarda en el teléfono (no se sube a internet).
+//  Baja sola mientras habla Jarvis.
+// ============================================================================
+const MUSIC_VOL = 0.6, MUSIC_LOW = 0.12;
+let actx = null, gain = null, musicEl = null;
+function db() {
+  return new Promise((ok, bad) => {
+    const r = indexedDB.open("scara", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("archivos");
+    r.onsuccess = () => ok(r.result); r.onerror = () => bad(r.error);
+  });
+}
+async function songGet() { try { const d = await db(); return await new Promise(ok => { const q = d.transaction("archivos").objectStore("archivos").get("musica"); q.onsuccess = () => ok(q.result || null); q.onerror = () => ok(null); }); } catch (e) { return null; } }
+async function songPut(blob) { try { const d = await db(); d.transaction("archivos", "readwrite").objectStore("archivos").put(blob, "musica"); } catch (e) {} }
+function audioCtx() {   // se crea dentro de un toque (iOS)
+  if (!actx) {
+    const C = window.AudioContext || window.webkitAudioContext;
+    if (!C) return null;
+    actx = new C(); gain = actx.createGain(); gain.gain.value = MUSIC_VOL; gain.connect(actx.destination);
+  }
+  if (actx.state === "suspended") actx.resume();
+  return actx;
+}
+function voiceOn() { return [introAudio, homeAudio].some(a => !a.paused && !a.ended); }
+function duck() {
+  if (!gain) return;
+  const t = actx.currentTime, low = voiceOn();
+  gain.gain.cancelScheduledValues(t); gain.gain.setValueAtTime(gain.gain.value, t);
+  gain.gain.linearRampToValueAtTime(low ? MUSIC_LOW : MUSIC_VOL, t + (low ? 0.35 : 1.4));
+}
+for (const a of [introAudio, homeAudio]) for (const ev of ["play", "playing", "pause", "ended"]) a.addEventListener(ev, duck);
+async function playSong(blob) {
+  if (!audioCtx()) return false;
+  if (!musicEl) { musicEl = new Audio(); musicEl.loop = true; actx.createMediaElementSource(musicEl).connect(gain); }
+  if (blob) { if (musicEl.src) URL.revokeObjectURL(musicEl.src); musicEl.src = URL.createObjectURL(blob); }
+  if (!musicEl.src) return false;
+  duck();
+  try { await musicEl.play(); } catch (e) { return false; }
+  $("btnMusic").classList.add("on");
+  return true;
+}
+function pauseSong() { if (musicEl) musicEl.pause(); $("btnMusic").classList.remove("on"); }
+$("btnMusic").onclick = async () => {
+  if (musicEl && !musicEl.paused) { pauseSong(); return; }
+  if (musicEl && musicEl.src) { playSong(null); return; }
+  const blob = await songGet();
+  if (blob) playSong(blob); else $("songFile").click();
+};
+$("btnPickSong").onclick = () => $("songFile").click();
+$("songFile").onchange = async () => {
+  const f = $("songFile").files[0];
+  if (!f) return;
+  await songPut(f);
+  if (await playSong(f)) showOk("♪ Canción guardada en el iPhone");
+  $("songFile").value = "";
+};
 
 // ============================================================================
 //  CICLO DE DIBUJO
