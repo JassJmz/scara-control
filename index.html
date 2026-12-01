@@ -4,283 +4,1171 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#111418">
-<title>SCARA Control</title>
+<meta name="theme-color" content="#0d0e10">
+<title>DUM-E · SCARA</title>
 <!--
-  Última modificación: 2026-11-10 15:27 — muñeca: recta guardada en el robot (73), sentido invertido, botón GUARDAR COMO RECTA.
+  Última modificación: 2026-11-30 — rediseño igual a la interfaz de la compu: robot 3D a pantalla completa
+  (modelo de Claude Design con materiales industriales), paneles translúcidos encima, mover el robot tocando
+  el modelo (punta / proximal / distal / Z / muñeca / abrir-cerrar), 3D en vivo con el robot y animación de
+  ensamble con la voz de Jarvis.
 
   Control del SCARA desde el teléfono por Bluetooth (BLE, servicio "Nordic UART").
   En iPhone se abre con la app "Bluefy" (Safari no permite Bluetooth en páginas web).
-  Habla exactamente el mismo protocolo que el firmware scara_final.cpp / scara_home.ino:
-    h, p, ?, a<prox>,<codo>[,z], c<x>,<y>[,z], gz<mm>, sm<0-180>, sp<0-180>, 1/2/3, x/y/z ...
-  Un comando a la vez: se espera la línea con la que el firmware lo cierra antes de mandar
-  el siguiente (el firmware ignora lo que llega mientras se mueve, salvo la "p").
+  Mismo protocolo que el firmware scara_final.cpp:
+    h, p, ?, a<prox>,<codo>[,z], c<x>,<y>[,z], gz<mm>, sm<0-180>, sp<0-180>, ka/kc/kr/km, v ...
+  Un comando a la vez: se espera la línea con la que el firmware lo cierra antes de mandar el siguiente.
 -->
+<script type="importmap">
+{ "imports": {
+    "three": "https://unpkg.com/three@0.184.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.184.0/examples/jsm/"
+} }
+</script>
 <style>
   :root {
-    --bg: #111418; --card: #1b2027; --card2: #232a33; --text: #e8edf2; --muted: #8b96a3;
-    --accent: #ffc531; --ok: #39c27a; --warn: #ffb020; --err: #ff4d4f; --blue: #4aa3ff;
-    --line: #2d3540;
+    --text: #e8ebee; --muted: #959ca5; --accent: #35c8dc; --ok: #3ed598; --warn: #f2b33d; --err: #f04a46;
+    --glass: rgba(18, 21, 26, 0.52); --glass2: rgba(34, 40, 50, 0.45); --line: rgba(255, 255, 255, 0.11);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { margin: 0; background: var(--bg); color: var(--text);
-    font: 15px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
-  body { padding: env(safe-area-inset-top) 12px calc(96px + env(safe-area-inset-bottom)) 12px; }
-  header { display: flex; align-items: center; gap: 10px; padding: 12px 2px 8px; }
-  header h1 { font-size: 20px; margin: 0; letter-spacing: .5px; flex: 1; }
-  header h1 span { color: var(--accent); }
-  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
-    background: var(--card2); color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  html, body { margin: 0; height: 100%; overflow: hidden; color: var(--text); overscroll-behavior: none;
+    font: 14px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    background: radial-gradient(ellipse at 55% 40%, #2c2f33 0%, #1a1c1f 55%, #0c0d0f 100%); }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .glass { background: var(--glass); border: 1px solid var(--line); border-radius: 16px;
+    -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  button { font: inherit; font-weight: 700; letter-spacing: .6px; color: var(--text); background: rgba(40, 46, 56, 0.55);
+    border: 1px solid var(--line); border-radius: 11px; padding: 9px 10px; min-height: 40px; }
+  button:active { filter: brightness(1.3); }
+  button:disabled { opacity: .35; }
+  button.accent { background: rgba(18, 65, 75, 0.75); color: #8ff0ff; border-color: #35c8dc; }
+  button.ok { background: rgba(30, 70, 50, 0.7); border-color: #2c6b48; color: #7fe0a9; }
+
+  #ui { position: fixed; inset: 0; pointer-events: none; transition: opacity .5s; }
+  #ui > * { pointer-events: auto; }
+  #ui.hidden { opacity: 0; } #ui.hidden > * { pointer-events: none; }
+
+  #top { position: absolute; left: 10px; right: 10px; top: calc(env(safe-area-inset-top) + 8px); padding: 10px 12px; }
+  #top .row1 { display: flex; align-items: center; gap: 8px; }
+  #top h1 { margin: 0; font-size: 16px; letter-spacing: 2.5px; font-weight: 800; white-space: nowrap; }
+  #top .row1 .pill { padding: 3px 7px; font-size: 11px; }
+  #top .sub { color: var(--muted); font-size: 11px; letter-spacing: .5px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px;
+    background: rgba(0,0,0,.25); color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--err); }
   .pill.on .dot { background: var(--ok); } .pill.on { color: var(--ok); }
   .pill.busy .dot { background: var(--warn); } .pill.busy { color: var(--warn); }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin: 10px 0; }
-  .card h2 { font-size: 12px; letter-spacing: 1.2px; color: var(--muted); margin: 0 0 10px; text-transform: uppercase; }
-  .row { display: flex; gap: 8px; }
-  .row > * { flex: 1; }
-  button { font: inherit; font-weight: 700; color: var(--text); background: var(--card2); border: 1px solid var(--line);
-    border-radius: 11px; padding: 12px 8px; min-height: 46px; }
-  button:active { transform: scale(.98); filter: brightness(1.2); }
-  button:disabled { opacity: .35; }
-  button.primary { background: var(--accent); color: #111; border-color: var(--accent); }
-  button.ok { background: #1f3b2c; border-color: #2c6b48; color: #7fe0a9; }
-  .banner { display: none; margin: 8px 0; padding: 10px 12px; border-radius: 11px; font-weight: 600; font-size: 14px; }
-  .banner.show { display: block; }
-  .banner.warn { background: #3a2f10; color: var(--warn); border: 1px solid #6b5517; }
-  .banner.err { background: #3a1416; color: #ff8a8c; border: 1px solid #6b2427; }
-  .banner.ok { position: fixed; left: 12px; right: 12px; z-index: 11; margin: 0; text-align: center;
-    bottom: calc(86px + env(safe-area-inset-bottom)); padding: 14px 12px;
-    background: #143a26; color: #7fe0a9; border: 1px solid #2c6b48; font-size: 17px;
-    box-shadow: 0 6px 24px rgba(0,0,0,.5); }
-  .calVals { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
-  .calVals div { background: #0d1014; border: 1px solid var(--line); border-radius: 12px; padding: 10px; text-align: center; }
-  .calVals small { display: block; color: var(--muted); font-size: 11px; letter-spacing: 1px; }
-  .calVals b { font-size: 26px; }
-  .calVals div.flash { border-color: var(--ok); background: #143a26; transition: background .2s; }
-  label.field { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-  input[type=number], input[type=text] { width: 100%; font: inherit; font-size: 17px; color: var(--text);
-    background: #0d1014; border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
-  .slider { margin: 12px 0 4px; }
-  .slider .top { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
-  .slider .top b { color: var(--text); font-size: 16px; }
-  input[type=range] { width: 100%; height: 34px; accent-color: var(--accent); }
-  .readout { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  .readout div { background: #0d1014; border-radius: 10px; padding: 8px; text-align: center; }
-  .readout small { display: block; color: var(--muted); font-size: 11px; }
-  .readout b { font-size: 16px; }
-  .tabs { display: flex; gap: 6px; margin-top: 10px; }
-  .tabs button { flex: 1; min-height: 40px; padding: 8px 4px; font-size: 14px; }
-  .tabs button.active { background: var(--accent); color: #111; border-color: var(--accent); }
-  .tab { display: none; } .tab.active { display: block; }
+  #top button.small { min-height: 32px; padding: 5px 10px; font-size: 11.5px; }
+  #top { padding: 8px 10px; }
+  .chiprow { display: flex; align-items: center; gap: 6px; margin-top: 6px; overflow-x: auto; scrollbar-width: none; }
+  .chiprow::-webkit-scrollbar { display: none; }
+  .chiprow small { color: var(--muted); font-size: 10px; letter-spacing: 1.5px; font-weight: 700; min-width: 50px; }
+  .seg { display: flex; gap: 2px; background: rgba(0,0,0,.25); border: 1px solid var(--line); border-radius: 10px; padding: 2px; flex: none; }
+  .seg button { min-height: 32px; padding: 5px 10px; border: 0; background: transparent; color: var(--muted); font-size: 11.5px; border-radius: 8px; }
+  .seg button.on { background: rgba(18, 65, 75, 0.9); color: #8ff0ff; }
+  .readout { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; margin-top: 6px; }
+  .readout div { background: var(--glass2); border: 1px solid rgba(255,255,255,.06); border-radius: 9px; padding: 4px 2px; text-align: center; }
+  .readout small { display: block; color: var(--muted); font-size: 9px; letter-spacing: 1px; font-weight: 700; }
+  .readout b { font-size: 13px; }
+  .readout b.grip { color: #efbe1f; }
+  #hint { position: absolute; left: 50%; transform: translateX(-50%); color: var(--muted); font-size: 10.5px; padding: 4px 10px;
+    border-radius: 999px; white-space: nowrap; max-width: calc(100% - 100px); overflow: hidden; text-overflow: ellipsis; }
+
+  #stop { position: absolute; right: 12px; z-index: 5; width: 60px; height: 60px; border-radius: 50%; padding: 0;
+    background: #c62828; border: 2px solid #ff6b6b; color: #fff; font-size: 14px; letter-spacing: 1px;
+    box-shadow: 0 6px 24px rgba(198, 40, 40, .5); }
+
+  #ghostInfo { position: absolute; left: 50%; transform: translateX(-50%); padding: 7px 14px; display: none;
+    font: 700 13px ui-monospace, Menlo, monospace; color: #8ff0ff; text-align: center; white-space: nowrap; }
+  #ghostInfo small { display: block; color: var(--warn); font-weight: 600; font-size: 11px; }
+
+  #sheet { position: absolute; left: 10px; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 8px); padding: 8px 10px 10px;
+    max-height: 47vh; display: flex; flex-direction: column; }
+  #sheet .tabs { display: flex; gap: 4px; align-items: center; }
+  #sheet .tabs button { flex: 1; min-height: 34px; padding: 6px 2px; font-size: 11.5px; border: 0; background: transparent; color: var(--muted); }
+  #sheet .tabs button.on { color: #8ff0ff; box-shadow: inset 0 -2px 0 #35c8dc; border-radius: 0; }
+  #sheet .tabs .fold { flex: none; width: 38px; color: var(--text); }
+  #sheet .body { overflow-y: auto; margin-top: 6px; -webkit-overflow-scrolling: touch; }
+  #sheet.folded .body { display: none; }
+  .tab { display: none; } .tab.on { display: block; }
+  .card { background: var(--glass2); border: 1px solid rgba(255,255,255,.06); border-radius: 12px; padding: 9px 10px; margin-bottom: 8px; }
+  .card h2 { font-size: 10px; letter-spacing: 1.6px; color: var(--muted); margin: 0 0 6px; }
+  .slider .top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .slider .top b { color: #8ff0ff; font-size: 13px; }
+  .slider .top b.grip { color: #efbe1f; }
+  input[type=range] { width: 100%; height: 30px; accent-color: #35c8dc; margin: 0; }
+  .row { display: flex; gap: 6px; } .row > * { flex: 1; }
   .chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-  .chips button { min-height: 40px; font-size: 13px; padding: 8px 4px; }
-  #log { height: 260px; overflow-y: auto; background: #0b0d10; border-radius: 10px; padding: 8px;
-    font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
-  #log .tx { color: var(--blue); } #log .rx { color: #7fe0a9; } #log .er { color: #ff8a8c; } #log .in { color: var(--muted); }
-  #stop { position: fixed; left: 12px; right: 12px; bottom: calc(10px + env(safe-area-inset-bottom)); z-index: 10;
-    background: #d32f2f; border: 0; color: #fff; font-size: 22px; letter-spacing: 1px; min-height: 66px;
-    border-radius: 16px; box-shadow: 0 6px 24px rgba(211,47,47,.45); }
-  .hint { color: var(--muted); font-size: 12px; margin: 6px 2px 0; }
-  #cvTop, #cvSide { width: 100%; height: 300px; }
-  canvas.view { display: block; background: #0A0C0F; border-radius: 12px; touch-action: none; }
-  .seg { display: flex; gap: 0; margin-bottom: 8px; background: #0d1014; border: 1px solid var(--line); border-radius: 12px; padding: 3px; }
-  .seg button { flex: 1; min-height: 40px; border: 0; background: transparent; color: var(--muted); border-radius: 9px; padding: 6px 4px; font-size: 15px; }
-  .seg button.on { background: #35C8DC; color: #062027; }
-  .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
-  .toolbar button { min-height: 36px; padding: 6px 10px; font-size: 13px; }
-  .toolbar button.on { background: #1f3b2c; border-color: #2c6b48; color: #7fe0a9; }
-  #target { font: 13px/1.4 ui-monospace, Menlo, monospace; color: var(--muted); margin-top: 8px; min-height: 36px; }
-  #target b { color: var(--text); }
-  #target.bad b { color: #ff8a8c; }
+  .chips button { min-height: 36px; font-size: 11.5px; padding: 6px 2px; }
+  label.field { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  input[type=number], input[type=text] { width: 100%; font: inherit; font-size: 16px; color: var(--text);
+    background: rgba(0,0,0,.3); border: 1px solid var(--line); border-radius: 9px; padding: 8px; }
+  .hint { color: var(--muted); font-size: 11px; margin: 5px 1px 0; }
+  .calVals { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0; }
+  .calVals div { background: rgba(0,0,0,.28); border: 1px solid var(--line); border-radius: 10px; padding: 6px; text-align: center; }
+  .calVals small { display: block; color: var(--muted); font-size: 10px; letter-spacing: 1px; }
+  .calVals b { font-size: 22px; }
+  .calVals div.flash { border-color: var(--ok); background: rgba(20, 58, 38, .8); }
+  #log { height: 170px; overflow-y: auto; background: rgba(0,0,0,.3); border-radius: 9px; padding: 6px;
+    font: 11px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+  #log .tx { color: #35c8dc; } #log .rx { color: #7fe0a9; } #log .er { color: #ff8a8c; } #log .in { color: var(--muted); }
+
+  .banner { position: absolute; left: 14px; right: 14px; display: none; padding: 11px 12px; border-radius: 12px;
+    font-weight: 600; font-size: 13.5px; text-align: center; z-index: 6; }
+  .banner.show { display: block; }
+  .banner.err { background: rgba(70, 18, 20, .9); color: #ffb0b2; border: 1px solid #6b2427; }
+  .banner.ok { background: rgba(20, 58, 38, .92); color: #9df0c0; border: 1px solid #2c6b48; }
+  .banner.warn { background: rgba(58, 47, 16, .9); color: var(--warn); border: 1px solid #6b5517; }
+
+  /* entrada */
+  #start { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at 50% 45%, #22252a 0%, #0c0d0f 75%); color: var(--text); text-align: center; }
+  #start h1 { font-size: 42px; letter-spacing: 16px; margin: 0 0 6px 16px; font-weight: 800; }
+  #start p { color: var(--muted); letter-spacing: 3px; font-size: 11px; margin: 4px 0; }
+  #start .tap { margin-top: 38px; padding: 12px 26px; border: 1px solid rgba(255,255,255,.25); border-radius: 999px;
+    letter-spacing: 3px; font-size: 12px; animation: pulse 2s ease-in-out infinite; }
+  #start .loading { margin-top: 16px; font-size: 11px; color: var(--muted); }
+  @keyframes pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+  #intro { position: fixed; inset: 0; z-index: 15; pointer-events: none; display: none; }
+  #intro .bar { position: absolute; left: 0; right: 0; height: 7vh; background: #000; transition: height 1s; }
+  #intro .title { position: absolute; left: 0; right: 0; top: 40%; text-align: center; opacity: 0; transition: opacity .8s; }
+  #intro .title h1 { font-size: 34px; letter-spacing: 14px; margin: 0 0 0 14px; font-weight: 800; }
+  #intro .title .rule { height: 1px; background: rgba(160,166,172,.8); margin: 10px auto; width: 0; transition: width 1.2s cubic-bezier(.16,1,.3,1); }
+  #intro .title p { color: var(--muted); font-size: 10px; letter-spacing: 3px; margin: 3px 0; }
+  #intro .stage { position: absolute; left: 22px; top: calc(7vh + 24px); border-left: 2px solid #78bed2; padding-left: 12px; opacity: 0; transition: opacity .4s; }
+  #intro .stage .n { color: #78bed2; font-size: 10px; letter-spacing: 2px; font-weight: 700; }
+  #intro .stage .name { font-size: 17px; font-weight: 800; letter-spacing: 1px; margin: 2px 0; }
+  #intro .stage .s { color: var(--muted); font-size: 11px; }
+  #intro .prog { position: absolute; left: 15%; right: 15%; bottom: calc(7vh + 26px); opacity: 0; transition: opacity .5s; }
+  #intro .prog .lbl { display: flex; justify-content: space-between; color: var(--muted); font-size: 9px; letter-spacing: 2px; font-weight: 700; margin-bottom: 6px; }
+  #intro .prog .track { height: 2px; background: rgba(255,255,255,.12); }
+  #intro .prog .fill { height: 2px; width: 0; background: rgba(232,235,238,.85); }
+  #intro .done { position: absolute; left: 0; right: 0; bottom: calc(7vh + 70px); text-align: center; opacity: 0; transition: opacity .6s; }
+  #intro .done h2 { font-size: 16px; letter-spacing: 8px; margin: 0; }
+  #intro .done p { color: var(--muted); font-size: 10px; letter-spacing: 3px; margin: 6px 0 0; }
+  #intro .skip { position: absolute; right: 16px; bottom: calc(7vh + 8px); color: rgba(150,156,163,.7); font-size: 10px; }
+  #intro svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 </style>
 </head>
 <body>
+<canvas id="gl"></canvas>
 
-<header>
-  <h1>SCARA <span>Control</span></h1>
-  <div id="pill" class="pill"><span class="dot"></span><span id="pillText">Desconectado</span></div>
-</header>
-
-<div id="noBle" class="banner err">Este navegador no tiene Bluetooth. En iPhone abre esta página con la app <b>Bluefy</b>.</div>
-<div id="homeWarn" class="banner warn">SIN CALIBRAR — pulsa HOME antes de mover el brazo.</div>
-<div id="errBanner" class="banner err"></div>
-<div id="okBanner" class="banner ok"></div>
-
-<div class="card">
-  <div class="row">
-    <button id="btnConnect" class="primary">CONECTAR</button>
-    <button id="btnHome" disabled>HOME</button>
-  </div>
-  <div class="readout" style="margin-top:10px">
-    <div><small>PROXIMAL</small><b id="rProx">—</b></div>
-    <div><small>CODO</small><b id="rCodo">—</b></div>
-    <div><small>Z ABAJO</small><b id="rZ">—</b></div>
-    <div><small>X mm</small><b id="rX">—</b></div>
-    <div><small>Y mm</small><b id="rY">—</b></div>
-    <div><small>SERVOS</small><b id="rServos">—</b></div>
-  </div>
+<div id="start">
+  <h1>DUM-E</h1>
+  <p>ROBOT SCARA · PROTOTIPO DE INGENIERÍA MECATRÓNICA</p>
+  <div class="tap" id="tapStart">TOCA PARA INICIAR</div>
+  <div class="loading" id="loadMsg">Cargando el modelo 3D…</div>
 </div>
 
-<div class="tabs">
-  <button data-tab="tBrazo" class="active">BRAZO</button>
-  <button data-tab="tPunto">PUNTO</button>
-  <button data-tab="tEjes">EJES</button>
-  <button data-tab="tPinza">PINZA</button>
-  <button data-tab="tConsola">CONSOLA</button>
+<div id="intro">
+  <div class="bar" style="top:0"></div><div class="bar" style="bottom:0"></div>
+  <svg><line id="lead1" stroke="rgba(160,166,172,.9)" stroke-width="1"/><line id="lead2" stroke="rgba(160,166,172,.9)" stroke-width="1"/>
+       <circle id="leadDot" r="4.5" fill="none" stroke="rgba(232,235,238,.9)" stroke-width="1.2"/></svg>
+  <div class="title" id="iTitle"><h1>DUM-E</h1><div class="rule" id="iRule"></div>
+    <p>ROBOT SCARA · PROTOTIPO DE INGENIERÍA MECATRÓNICA</p><p>L1 93 mm · L2 106.5 mm · Z 134 mm · 4 GDL</p></div>
+  <div class="stage" id="iStage"><div class="n" id="iStageN">01 / 09</div><div class="name" id="iStageName">—</div><div class="s" id="iStageSub">—</div></div>
+  <div class="prog" id="iProg"><div class="lbl"><span>ENSAMBLE</span><span id="iProgN">000 / 000 PIEZAS</span></div>
+    <div class="track"><div class="fill" id="iProgFill"></div></div></div>
+  <div class="done" id="iDone"><h2>SISTEMA LISTO</h2><p>DUM-E · TODOS LOS EJES EN LÍNEA</p></div>
+  <div class="skip">toca para saltar</div>
 </div>
 
-<!-- BRAZO: mover el robot arrastrando su dibujo -->
-<div id="tBrazo" class="tab active card">
-  <div id="modos" class="seg">
-    <button data-modo="pinza">Pinza</button>
-    <button data-modo="prox">Proximal</button>
-    <button data-modo="dist">Distal</button>
+<div id="ui" class="hidden">
+  <div id="top" class="glass">
+    <div class="row1">
+      <h1>DUM-E</h1>
+      <div id="pill" class="pill"><span class="dot"></span><span id="pillText">Desconectado</span></div>
+      <span style="flex:1"></span>
+      <button id="btnConnect" class="accent small">CONECTAR</button>
+      <button id="btnHome" class="small" disabled>HOME</button>
+    </div>
+    <div class="chiprow"><small>CÁMARA</small>
+      <div class="seg" id="segCam">
+        <button data-cam="34" class="on">3/4</button><button data-cam="side">LATERAL</button>
+        <button data-cam="top">SUPERIOR</button><button data-cam="pinza">PINZA</button>
+      </div>
+    </div>
+    <div class="chiprow"><small>MOVER</small>
+      <div class="seg" id="segMove">
+        <button data-mode="none" class="on">NO</button><button data-mode="pinza">PUNTA</button>
+        <button data-mode="prox">PROXIMAL</button><button data-mode="dist">DISTAL</button>
+        <button data-mode="z">Z</button><button data-mode="muneca">MUÑECA</button><button data-mode="apertura">ABRIR/CERRAR</button>
+      </div>
+    </div>
+    <div class="readout mono">
+      <div><small>X</small><b id="rX">—</b></div><div><small>Y</small><b id="rY">—</b></div><div><small>Z↓</small><b id="rZ">—</b></div>
+      <div><small>θ1</small><b id="rProx">—</b></div><div><small>θ2</small><b id="rCodo">—</b></div><div><small>PINZA</small><b id="rPin" class="grip">—</b></div>
+    </div>
   </div>
-  <div class="toolbar">
-    <button id="btnCoords">Coordenadas</button>
-    <span class="hint" style="margin:0;flex:1">Elige qué mover y arrastra el dedo en cualquier parte del dibujo. Al soltar, el robot va.</span>
+  <div id="hint" class="glass">Arrastra para girar · pellizca para zoom · doble toque = vista inicial</div>
+
+  <div id="ghostInfo" class="glass"></div>
+  <button id="stop">PARO</button>
+  <div id="noBle" class="banner err">Este navegador no tiene Bluetooth. En iPhone abre esta página con <b>Bluefy</b>.</div>
+  <div id="homeWarn" class="banner warn">SIN CALIBRAR — pulsa HOME antes de mover el brazo.</div>
+  <div id="errBanner" class="banner err"></div>
+  <div id="okBanner" class="banner ok"></div>
+
+  <div id="sheet" class="glass folded">
+    <div class="tabs">
+      <button data-tab="tEjes">EJES</button><button data-tab="tPunto">PUNTO</button>
+      <button data-tab="tPinza">PINZA</button><button data-tab="tConsola">CONSOLA</button>
+      <button class="fold" id="btnFold">▴</button>
+    </div>
+    <div class="body">
+      <div id="tEjes" class="tab on">
+        <div class="card">
+          <div class="slider"><div class="top"><span>Proximal θ1</span><b><span id="vProx">0</span>°</b></div>
+            <input id="sProx" type="range" min="-90" max="90" step="1" value="0"></div>
+          <div class="slider"><div class="top"><span>Codo θ2</span><b><span id="vCodo">0</span>°</b></div>
+            <input id="sCodo" type="range" min="-120" max="120" step="1" value="0"></div>
+          <div class="slider"><div class="top"><span>Z (bajar)</span><b><span id="vZ">0</span> mm</b></div>
+            <input id="sZ" type="range" min="0" max="134" step="1" value="0"></div>
+        </div>
+        <div class="card">
+          <div class="slider"><div class="top"><span>Muñeca (servo)</span><b><span id="vMun">73</span></b></div>
+            <input id="sMun" type="range" min="0" max="180" step="1" value="73"></div>
+          <div class="slider"><div class="top"><span>Pinza (servo, más chico = cerrar)</span><b class="grip"><span id="vPin">90</span></b></div>
+            <input id="sPin" type="range" min="0" max="180" step="1" value="90"></div>
+          <div class="row" style="margin-top:6px"><button class="ok" id="btnAbrir">ABRIR</button><button id="btnCerrar">CERRAR</button><button id="btnRecta">RECTA</button></div>
+        </div>
+        <p class="hint">Se mueve al soltar el slider. Sin robot conectado, solo se mueve el 3D (simulación).</p>
+      </div>
+
+      <div id="tPunto" class="tab">
+        <div class="card"><h2>IR A UN PUNTO (mm)</h2>
+          <div class="row">
+            <div><label class="field">x (frente)</label><input id="px" type="number" inputmode="decimal" value="150"></div>
+            <div><label class="field">y (izq.)</label><input id="py" type="number" inputmode="decimal" value="0"></div>
+            <div><label class="field">z (bajar)</label><input id="pz" type="number" inputmode="decimal" value="0"></div>
+          </div>
+          <div class="row" style="margin-top:8px"><button class="accent needHome" id="btnPunto">IR AL PUNTO</button></div>
+        </div>
+        <div class="card"><h2>POSICIONES RÁPIDAS</h2>
+          <div class="chips">
+            <button class="needHome" data-cmd="a0,0">Al frente</button><button class="needHome" data-cmd="a90,0">Izquierda</button>
+            <button class="needHome" data-cmd="a-90,0">Derecha</button><button class="needHome" data-cmd="c150,0">c150,0</button>
+            <button class="needHome" data-cmd="c100,100">c100,100</button><button class="needHome" data-cmd="a0,90">Codo 90°</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="tPinza" class="tab">
+        <div class="card"><h2>CALIBRAR ABIERTA / CERRADA</h2>
+          <p class="hint" style="margin-top:0">Mueve la pinza poco a poco y guárdala. Se guarda <b>en el robot</b>.</p>
+          <div class="calVals"><div><small>SERVO DE LA PINZA</small><b id="calRaw">—</b></div><div><small>MUÑECA RECTA</small><b id="rectaVal">73°</b></div></div>
+          <div class="chips" style="grid-template-columns:repeat(4,1fr)">
+            <button data-nudge="-10">−10</button><button data-nudge="-1">−1</button><button data-nudge="1">+1</button><button data-nudge="10">+10</button>
+          </div>
+          <div class="calVals"><div id="calBoxA"><small>ABIERTA</small><b id="calA">—</b></div><div id="calBoxC"><small>CERRADA</small><b id="calC">—</b></div></div>
+          <div class="row"><button class="accent" id="btnGuardarA">GUARDAR ABIERTA</button><button class="accent" id="btnGuardarC">GUARDAR CERRADA</button></div>
+          <div class="row" style="margin-top:6px"><button id="btnGuardarRecta">MUÑECA RECTA</button><button id="btnCalFab">DE FÁBRICA</button></div>
+          <p class="hint" id="calInfo">Abierta = 140° · cerrada = 30° (de fábrica)</p>
+        </div>
+      </div>
+
+      <div id="tConsola" class="tab">
+        <div id="log"></div>
+        <div class="row" style="margin-top:6px">
+          <input id="cmdIn" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Comando (ej. ?, h, c150,0)" style="flex:3">
+          <button id="btnSend" style="flex:1">ENVIAR</button>
+        </div>
+        <div class="chips" style="margin-top:6px">
+          <button data-cmd="?">? estado</button><button data-cmd="v">v velocidad</button><button data-cmd="x">home X</button>
+        </div>
+      </div>
+    </div>
   </div>
-  <canvas id="cvTop" class="view"></canvas>
-  <p class="hint" style="margin:10px 2px 6px">Altura Z: arrastra arriba / abajo en la vista lateral.</p>
-  <canvas id="cvSide" class="view"></canvas>
-  <div id="target"></div>
 </div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
-<!-- PUNTO: cinemática inversa en el firmware (comando c) -->
-<div id="tPunto" class="tab card">
-  <h2>Ir a un punto (mm)</h2>
-  <div class="row">
-    <div><label class="field">x (frente)</label><input id="px" type="number" inputmode="decimal" value="150"></div>
-    <div><label class="field">y (izquierda)</label><input id="py" type="number" inputmode="decimal" value="0"></div>
-    <div><label class="field">z (bajar)</label><input id="pz" type="number" inputmode="decimal" value="0"></div>
-  </div>
-  <div class="row" style="margin-top:10px"><button id="btnPunto" class="primary needHome">IR AL PUNTO</button></div>
-  <p class="hint">Origen = eje de la columna. Alcance 13.5–199.5 mm. Z: 0 = arriba, 134 = lo más abajo.</p>
-  <h2 style="margin-top:14px">Posiciones rápidas</h2>
-  <div class="chips">
-    <button class="needHome" data-cmd="a0,0">Al frente</button>
-    <button class="needHome" data-cmd="a90,0">Izquierda</button>
-    <button class="needHome" data-cmd="a-90,0">Derecha</button>
-    <button class="needHome" data-cmd="c150,0">c150,0</button>
-    <button class="needHome" data-cmd="c100,100">c100,100</button>
-    <button class="needHome" data-cmd="a0,90">Codo 90°</button>
-  </div>
-</div>
+// ============================================================================
+//  ESCENA 3D (estilo render de ingeniería, igual que la interfaz de la compu)
+// ============================================================================
+const canvas = document.getElementById("gl");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, 1, 0.01, 30);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.enablePan = false;
+controls.minDistance = 0.25;
+controls.maxDistance = 3;
 
-<!-- EJES: ángulos del robot (comando a) y Z (comando gz) -->
-<div id="tEjes" class="tab card">
-  <h2>Ángulos del robot</h2>
-  <div class="slider"><div class="top"><span>Proximal</span><b><span id="vProx">0</span>°</b></div>
-    <input id="sProx" class="needHome" type="range" min="-90" max="90" step="1" value="0"></div>
-  <div class="slider"><div class="top"><span>Codo</span><b><span id="vCodo">0</span>°</b></div>
-    <input id="sCodo" class="needHome" type="range" min="-120" max="120" step="1" value="0"></div>
-  <div class="slider"><div class="top"><span>Z (bajar)</span><b><span id="vZ">0</span> mm</b></div>
-    <input id="sZ" class="needHome" type="range" min="0" max="134" step="1" value="0"></div>
-  <p class="hint">Se mueve al soltar el slider. Positivo = antihorario visto desde arriba. El firmware rechaza las poses fuera de límite.</p>
-</div>
+{ // estudio neutro para los reflejos (caja de luz arriba y dos paneles suaves)
+  const env = new THREE.Scene();
+  env.add(new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10), new THREE.MeshBasicMaterial({ color: 0x4a4d52, side: THREE.BackSide })));
+  const panel = (w, h, k, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffffff).multiplyScalar(k), side: THREE.DoubleSide }));
+    m.position.set(x, y, z); m.lookAt(0, 0, 0); env.add(m);
+  };
+  panel(4, 4, 3.2, 0, 4.5, 0);
+  panel(2.5, 3, 1.6, 4, 1.5, -3);
+  panel(2, 3, 1.1, -4, 1, 3);
+  const pm = new THREE.PMREMGenerator(renderer);
+  scene.environment = pm.fromScene(env, 0.04).texture;
+  scene.environmentIntensity = 0.75;
+}
+const KEY = new THREE.Vector3(0.4115, 0.6859, 0.5683);   // misma luz principal que la compu (x frente, y arriba)
+const key = new THREE.DirectionalLight(0xfffaf2, 2.3);
+key.position.copy(KEY).multiplyScalar(2.5);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -0.36, right: 0.36, top: 0.36, bottom: -0.36, near: 0.5, far: 5 });
+key.shadow.bias = -0.0004; key.shadow.normalBias = 0.012; key.shadow.radius = 3;
+key.target.position.set(0.02, 0.15, 0);
+scene.add(key, key.target);
+const fill = new THREE.DirectionalLight(0xeef2ff, 0.55); fill.position.set(-1.4, 1.2, -1.6); scene.add(fill);
+scene.add(new THREE.HemisphereLight(0xdfe4ea, 0x2a2c30, 0.35));
 
-<!-- PINZA: servos crudos (sm / sp) -->
-<div id="tPinza" class="tab card">
-  <h2>Muñeca</h2>
-  <div class="slider"><div class="top"><span>Ángulo del servo</span><b><span id="vMun">90</span></b></div>
-    <input id="sMun" type="range" min="0" max="180" step="1" value="90"></div>
-  <div class="row"><button data-cmd="sm0">0</button><button id="btnRecta">Recta</button><button data-cmd="sm180">180</button></div>
-  <div class="row" style="margin-top:8px"><button class="primary" id="btnGuardarRecta">GUARDAR COMO RECTA</button></div>
-  <p class="hint" id="rectaInfo">Pon la pinza derecha con el slider y guárdala. Recta guardada: 73°</p>
-  <h2 style="margin-top:16px">Pinza</h2>
-  <div class="slider"><div class="top"><span>Ángulo del servo (más chico = cerrar)</span><b><span id="vPin">90</span></b></div>
-    <input id="sPin" type="range" min="0" max="180" step="1" value="90"></div>
-  <div class="row"><button class="ok" id="btnAbrir">ABRIR</button><button id="btnCerrar">CERRAR</button></div>
-  <p class="hint" id="calInfo">Abierta = 140° · cerrada = 30° (de fábrica)</p>
+{ // piso de laboratorio: gris mate con cuadrícula tenue, se desvanece hacia el fondo
+  const c = document.createElement("canvas"); c.width = c.height = 1024;
+  const g = c.getContext("2d");
+  g.fillStyle = "#5a5e63"; g.fillRect(0, 0, 1024, 1024);
+  g.strokeStyle = "rgba(0,0,0,0.13)"; g.lineWidth = 2;
+  for (let i = 0; i <= 1024; i += 1024 / 60) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 1024); g.moveTo(0, i); g.lineTo(1024, i); g.stroke(); }
+  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
+  const a = document.createElement("canvas"); a.width = a.height = 256;
+  const ga = a.getContext("2d"), gr = ga.createRadialGradient(128, 128, 30, 128, 128, 128);
+  gr.addColorStop(0, "#fff"); gr.addColorStop(1, "#000"); ga.fillStyle = gr; ga.fillRect(0, 0, 256, 256);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(3, 3),
+    new THREE.MeshStandardMaterial({ map, alphaMap: new THREE.CanvasTexture(a), transparent: true, roughness: 0.85, metalness: 0, depthWrite: false }));
+  floor.rotation.x = -Math.PI / 2; floor.position.set(0.03, 0, 0); floor.receiveShadow = true;
+  scene.add(floor);
+  for (const r of [0.1995, 0.0135]) {   // alcance máximo y mínimo
+    const pts = []; for (let i = 0; i <= 120; i++) { const t = i / 120 * Math.PI * 2; pts.push(new THREE.Vector3(Math.cos(t) * r, 0.0006, Math.sin(t) * r)); }
+    const ln = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: 0x9aa0a6, transparent: true, opacity: 0.35, dashSize: 0.006, gapSize: 0.006 }));
+    ln.computeLineDistances(); scene.add(ln);
+  }
+}
 
-  <h2 style="margin-top:16px">Calibrar abierta / cerrada</h2>
-  <p class="hint" style="margin-top:0">Mueve la pinza poco a poco. Cuando esté como la quieres, guárdala.
-    Se guarda <b>en el robot</b>: vale para siempre, aquí y en la compu.</p>
-  <div class="readout" style="grid-template-columns:1fr;margin:8px 0"><div><small>SERVO DE LA PINZA</small><b id="calRaw">—</b></div></div>
-  <div class="chips" style="grid-template-columns:repeat(4,1fr)">
-    <button data-nudge="-10">−10</button><button data-nudge="-1">−1</button>
-    <button data-nudge="1">+1</button><button data-nudge="10">+10</button>
-  </div>
-  <p class="hint" style="margin:10px 2px 0">Guardado en el robot:</p>
-  <div class="calVals">
-    <div id="calBoxA"><small>ABIERTA</small><b id="calA">—</b></div>
-    <div id="calBoxC"><small>CERRADA</small><b id="calC">—</b></div>
-  </div>
-  <div class="row" style="margin-top:8px">
-    <button class="primary" id="btnGuardarA">GUARDAR ABIERTA</button>
-    <button class="primary" id="btnGuardarC">GUARDAR CERRADA</button>
-  </div>
-  <div class="row" style="margin-top:8px"><button id="btnCalFab">Regresar a los de fábrica (140 / 30)</button></div>
-</div>
+// ---------- materiales industriales ----------
+const M = {
+  pla:   new THREE.MeshStandardMaterial({ name: "aluminio_anodizado", color: 0x9da2a8, roughness: 0.46, metalness: 1 }),
+  light: new THREE.MeshStandardMaterial({ name: "aluminio_granallado", color: 0xb9bdc2, roughness: 0.40, metalness: 1 }),
+  steel: new THREE.MeshStandardMaterial({ name: "acero", color: 0xc6c9cd, roughness: 0.27, metalness: 1 }),
+  thread:new THREE.MeshStandardMaterial({ name: "sinfin", color: 0x8b8f94, roughness: 0.42, metalness: 1 }),
+  black: new THREE.MeshStandardMaterial({ name: "negro", color: 0x1b1d20, roughness: 0.55, metalness: 0 }),
+  belt:  new THREE.MeshStandardMaterial({ name: "hule", color: 0x121315, roughness: 0.92, metalness: 0 }),
+  white: new THREE.MeshStandardMaterial({ name: "ABS", color: 0xc3c3bf, roughness: 0.62, metalness: 0 }),
+  mdf:   new THREE.MeshStandardMaterial({ name: "MDF", color: 0x777777, roughness: 0.9 }),
+  red:   new THREE.MeshStandardMaterial({ name: "switch", color: 0x6e1c15, roughness: 0.5 }),
+  alu:   new THREE.MeshStandardMaterial({ name: "aluminio", color: 0xc2c5c9, roughness: 0.34, metalness: 1 }),
+};
 
-<!-- CONSOLA -->
-<div id="tConsola" class="tab card">
-  <div id="log"></div>
-  <div class="row" style="margin-top:8px">
-    <input id="cmdIn" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Comando (ej. ?, h, c150,0,50)" style="flex:3">
-    <button id="btnSend" style="flex:1">ENVIAR</button>
-  </div>
-  <div class="chips" style="margin-top:8px">
-    <button data-cmd="?">? estado</button>
-    <button data-cmd="1">1 prox.</button>
-    <button data-cmd="2">2 distal</button>
-    <button data-cmd="3">3 Z</button>
-    <button data-cmd="x">home X</button>
-    <button data-cmd="y">home Y</button>
-  </div>
-</div>
+// ============================================================================
+//  MODELO DEL ROBOT (código de Claude Design: medidas reales en metros, y hacia arriba)
+// ============================================================================
+// ---------- Geometry helpers (meters, Y up; shape (x,y) -> world (x,z)) ----------
+const mm = v => v / 1000;
+function mesh(name, geo, mat, x = 0, y = 0, z = 0) { const m = new THREE.Mesh(geo, mat); m.name = name; m.position.set(x, y, z); return m; }
+const cyl = (r, h, seg = 40) => new THREE.CylinderGeometry(r, r, h, seg);
+function roundedPoly(pts, r, path) {
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const p = pts[i], a0 = pts[(i + n - 1) % n], b0 = pts[(i + 1) % n];
+    const da = Math.hypot(a0[0] - p[0], a0[1] - p[1]), db = Math.hypot(b0[0] - p[0], b0[1] - p[1]);
+    const a = [p[0] + (a0[0] - p[0]) / da * r, p[1] + (a0[1] - p[1]) / da * r];
+    const b = [p[0] + (b0[0] - p[0]) / db * r, p[1] + (b0[1] - p[1]) / db * r];
+    i === 0 ? path.moveTo(a[0], a[1]) : path.lineTo(a[0], a[1]);
+    path.quadraticCurveTo(p[0], p[1], b[0], b[1]);
+  }
+  path.closePath(); return path;
+}
+function stadium(L, r1, r2, path) {
+  const a = Math.asin((r1 - r2) / L);
+  path.absarc(0, 0, r1, Math.PI / 2 + a, 3 * Math.PI / 2 - a, false);
+  path.absarc(L, 0, r2, -Math.PI / 2 - a, Math.PI / 2 + a, false);
+  path.closePath(); return path;
+}
+function extrudeY(shape, d, b = 0.0012) {
+  const g = new THREE.ExtrudeGeometry(shape, { depth: Math.max(d - 2 * b, 0.0002), bevelEnabled: b > 0, bevelThickness: b, bevelSize: b, bevelSegments: 3, curveSegments: 40 });
+  g.rotateX(Math.PI / 2); g.translate(0, d - b, 0); return g;
+}
+function belt(L, r1, r2, w = 0.006, t = 0.0016) {
+  const s = stadium(L, r1 + t, r2 + t, new THREE.Shape());
+  s.holes.push(stadium(L, r1, r2, new THREE.Path()));
+  return extrudeY(s, w, 0);
+}
+function placeBetween(m, x1, z1, x2, z2) { m.position.x = x1; m.position.z = z1; m.rotation.y = Math.atan2(-(z2 - z1), x2 - x1); return m; }
+function gearShape(n, ro, ri) {
+  const s = new THREE.Shape(), N = n * 4;
+  for (let i = 0; i <= N; i++) {
+    const t = i / N * Math.PI * 2, r = (i % 4 === 1 || i % 4 === 2) ? ro : ri;
+    i === 0 ? s.moveTo(r * Math.cos(t), r * Math.sin(t)) : s.lineTo(r * Math.cos(t), r * Math.sin(t));
+  }
+  return s;
+}
+const nema = (name, h = mm(40)) => {
+  const g = new THREE.Group(); g.name = name;
+  g.add(mesh(name + '_cuerpo', new THREE.BoxGeometry(mm(42), h - mm(8), mm(42)), M.black, 0, h / 2, 0));
+  g.add(mesh(name + '_tapa_sup', new THREE.BoxGeometry(mm(42.4), mm(4), mm(42.4)), M.steel, 0, h - mm(2), 0)).material = M.black;
+  g.add(mesh(name + '_aro', new THREE.BoxGeometry(mm(41), mm(1.2), mm(41)), M.steel, 0, h - mm(4.6), 0));
+  g.add(mesh(name + '_aro2', new THREE.BoxGeometry(mm(41), mm(1.2), mm(41)), M.steel, 0, mm(4.6), 0));
+  g.add(mesh(name + '_tapa_inf', new THREE.BoxGeometry(mm(42.4), mm(4), mm(42.4)), M.black, 0, mm(2), 0));
+  return g;
+};
 
-<button id="stop">PARO</button>
+function armBody(g, name, L, r1, r2, yBot, pocket, mat) {
+  const outer = () => stadium(L, r1, r2, new THREE.Shape());
+  g.add(mesh(name, extrudeY(outer(), mm(9), mm(2)), mat, 0, yBot, 0));
+  const rim = outer(); rim.holes.push(roundedPoly(pocket, mm(3.5), new THREE.Path()));
+  g.add(mesh(name + '_borde', extrudeY(rim, mm(3.4), mm(0.9)), mat, 0, yBot + mm(8.6), 0));
+  const x0 = (pocket[0][0] + pocket[3][0]) / 2, x1 = (pocket[1][0] + pocket[2][0]) / 2;
+  g.add(mesh(name + '_nervio', new THREE.BoxGeometry(x1 - x0, mm(2.4), mm(2.4)), mat, (x0 + x1) / 2, yBot + mm(9.8), 0));
+  for (const [x, r] of [[0, r1], [L, r2]])
+    g.add(mesh(name + '_cubo', new THREE.CylinderGeometry(r * 0.62, r * 0.66, mm(1.6), 56), mat, x, yBot + mm(12.7), 0));
+}
+// ---------- Layout (mm) ----------
+const L1 = mm(93), L2 = mm(106.5);
+const ROD_F = [0, 0], ROD_L = [mm(-78), mm(45)], ROD_R = [mm(-78), mm(-45)], SCREW = [mm(-52), 0];
+const BASE_H = mm(40), ROD_TOP = mm(362), CAP_Y = mm(350), Z_TOP = mm(289);
 
-<script>
+const robot = new THREE.Group(); robot.name = 'DUM-E';
+
+// MDF board
+robot.add(mesh('tabla_MDF', new THREE.BoxGeometry(0.62, mm(15), 0.46), M.mdf, 0.04, -mm(7.5), 0));
+
+// Base
+const baseOuter = [[mm(36), 0], [mm(-116), mm(86)], [mm(-116), mm(-86)]];
+const baseHole = [[mm(-20), 0], [mm(-80), mm(33)], [mm(-80), mm(-33)]];
+const baseShape = roundedPoly(baseOuter, mm(24), new THREE.Shape());
+baseShape.holes.push(roundedPoly(baseHole, mm(8), new THREE.Path()));
+robot.add(mesh('base', extrudeY(baseShape, BASE_H, mm(1.5)), M.pla, 0, 0, 0));
+robot.add(mesh('base_piso', extrudeY(roundedPoly(baseOuter, mm(24), new THREE.Shape()), mm(4), mm(1)), M.pla));
+const zMotor = nema('motor_Z', mm(34)); zMotor.position.set(SCREW[0], mm(4), SCREW[1]); robot.add(zMotor);
+for (const [n, p] of [['F', ROD_F], ['I', ROD_L], ['D', ROD_R]]) {
+  robot.add(mesh('barra_' + n, cyl(mm(4), ROD_TOP - mm(6), 32), M.steel, p[0], mm(6) + (ROD_TOP - mm(6)) / 2, p[1]));
+  robot.add(mesh('boss_base_' + n, cyl(mm(9), mm(12), 32), M.pla, p[0], BASE_H + mm(6), p[1]));
+}
+robot.add(mesh('cople', cyl(mm(9.5), mm(25), 32), M.steel, SCREW[0], BASE_H + mm(12.5) - mm(2), SCREW[1]));
+robot.add(mesh('cople_ranura', cyl(mm(9.7), mm(1.2), 32), M.black, SCREW[0], BASE_H + mm(10), SCREW[1]));
+robot.add(mesh('cople_ranura2', cyl(mm(9.7), mm(1.2), 32), M.black, SCREW[0], BASE_H + mm(16), SCREW[1]));
+const screwLen = mm(402) - (BASE_H + mm(23));
+robot.add(mesh('tornillo_sinfin', cyl(mm(4), screwLen, 24), M.thread, SCREW[0], BASE_H + mm(23) + screwLen / 2, SCREW[1]));
+
+// Top cap
+const capOuter = [[mm(20), 0], [mm(-96), mm(62)], [mm(-96), mm(-62)]];
+const capShape = roundedPoly(capOuter, mm(17), new THREE.Shape());
+capShape.holes.push(roundedPoly([[mm(-24), 0], [mm(-74), mm(29)], [mm(-74), mm(-29)]], mm(6), new THREE.Path()));
+robot.add(mesh('tapa_superior', extrudeY(capShape, mm(12), mm(1.5)), M.light, 0, CAP_Y, 0));
+robot.add(mesh('tapa_puente', new THREE.BoxGeometry(mm(14), mm(12), mm(60)), M.light, SCREW[0], CAP_Y + mm(6), 0));
+
+// ---------- Z carriage ----------
+const carriage = new THREE.Group(); carriage.name = 'carro_Z'; robot.add(carriage);
+const carOuter = [[mm(24), 0], [mm(-6), mm(62)], [mm(-98), mm(62)], [mm(-98), mm(-62)], [mm(-6), mm(-62)]];
+const carShape = roundedPoly(carOuter, mm(12), new THREE.Shape());
+carShape.holes.push(roundedPoly([[mm(-64), mm(18)], [mm(-90), mm(18)], [mm(-90), mm(-18)], [mm(-64), mm(-18)]], mm(5), new THREE.Path()));
+carriage.add(mesh('carro_placa', extrudeY(carShape, mm(14), mm(1.5)), M.pla));
+for (const [n, p] of [['F', ROD_F], ['I', ROD_L], ['D', ROD_R]])
+  carriage.add(mesh('rodamiento_lineal_' + n, cyl(mm(11), mm(26), 32), M.pla, p[0], mm(14), p[1]));
+carriage.add(mesh('tuerca_Z', cyl(mm(11), mm(10), 6), M.black, SCREW[0], mm(19), SCREW[1]));
+const MA = [mm(-34), mm(34)], MB = [mm(-34), mm(-34)];
+for (const [n, p] of [['hombro', MA], ['codo', MB]]) {
+  const m = nema('motor_' + n); m.position.set(p[0], mm(14), p[1]); carriage.add(m);
+}
+// pulleys + belts under the carriage
+const P1y = -mm(10), P2y = -mm(20);
+carriage.add(mesh('polea_motor_hombro', cyl(mm(7), mm(8), 24), M.black, MA[0], P1y + mm(4), MA[1]));
+carriage.add(mesh('eje_motor_codo', cyl(mm(2.5), mm(14), 16), M.steel, MB[0], -mm(7), MB[1]));
+carriage.add(mesh('polea_motor_codo', cyl(mm(7), mm(8), 24), M.black, MB[0], P2y + mm(4), MB[1]));
+carriage.add(mesh('polea_hombro', cyl(mm(26), mm(8), 64), M.black, 0, P1y + mm(4), 0));
+carriage.add(mesh('polea_hombro_brida', cyl(mm(27.5), mm(1), 64), M.black, 0, P1y + mm(8.5), 0));
+carriage.add(mesh('polea_transmision', cyl(mm(26), mm(8), 64), M.black, 0, P2y + mm(4), 0));
+carriage.add(mesh('rodamiento_hombro', cyl(mm(11), mm(2), 32), M.steel, 0, P2y - mm(1), 0));
+const bA = placeBetween(mesh('banda_hombro', belt(Math.hypot(MA[0], MA[1]), mm(26), mm(7)), M.belt), 0, 0, MA[0], MA[1]); bA.position.y = P1y + mm(1); carriage.add(bA);
+const bB = placeBetween(mesh('banda_codo_1', belt(Math.hypot(MB[0], MB[1]), mm(26), mm(7)), M.belt), 0, 0, MB[0], MB[1]); bB.position.y = P2y + mm(1); carriage.add(bB);
+
+// ---------- Proximal ----------
+const prox = new THREE.Group(); prox.name = 'J1_proximal'; carriage.add(prox);
+armBody(prox, 'proximal', L1, mm(30), mm(30), -mm(34), [[mm(28), mm(-24)], [mm(65), mm(-24)], [mm(65), mm(24)], [mm(28), mm(24)]], M.pla);
+prox.add(mesh('base_switch', new THREE.BoxGeometry(mm(22), mm(3), mm(9)), M.pla, L1 - mm(42), -mm(23.5), mm(14)));
+prox.add(mesh('rodamiento_hombro_vis', new THREE.TorusGeometry(mm(15.5), mm(1.1), 10, 48).rotateX(Math.PI / 2), M.steel, 0, -mm(20.6), 0));
+prox.add(mesh('tapa_codo', cyl(mm(21), mm(6), 64), M.light, L1, -mm(22) + mm(3), 0));
+prox.add(mesh('tapa_codo_tornillo', cyl(mm(3), mm(2), 16), M.black, L1, -mm(15), 0));
+prox.add(mesh('limit_switch', new THREE.BoxGeometry(mm(20), mm(9), mm(6.5)), M.black, L1 - mm(42), -mm(22) + mm(4.5), mm(14)));
+prox.add(mesh('limit_switch_palanca', new THREE.BoxGeometry(mm(18), mm(0.8), mm(4)), M.steel, L1 - mm(40), -mm(12.6), mm(14)));
+prox.add(mesh('limit_switch_boton', new THREE.BoxGeometry(mm(3), mm(3), mm(2)), M.red, L1 - mm(48), -mm(12), mm(14)));
+for (const x of [mm(33), mm(60)]) for (const z of [mm(-27), mm(27)]) {
+  prox.add(mesh('tornillo_prox', cyl(mm(1.7), mm(1.2), 16), M.steel, x, -mm(21.4), z));
+  prox.add(mesh('tornillo_prox_hex', cyl(mm(0.8), mm(0.4), 6), M.black, x, -mm(20.7), z));
+}
+prox.add(mesh('polea_shoulder_inf', cyl(mm(12), mm(8), 48), M.black, 0, -mm(38), 0));
+{ const b3 = placeBetween(mesh('banda_codo_2', belt(L1, mm(12), mm(18)), M.belt), 0, 0, L1, 0); b3.position.y = -mm(41); prox.add(b3); }
+prox.add(mesh('cubo_hombro', cyl(mm(14), mm(3), 40), M.black, 0, -mm(21), 0));
+
+// ---------- Distal ----------
+const dist = new THREE.Group(); dist.name = 'J2_distal'; dist.position.x = L1; prox.add(dist);
+dist.add(mesh('polea_codo', cyl(mm(18), mm(8), 48), M.black, 0, -mm(38), 0));
+const distShape = stadium(L2, mm(26), mm(16), new THREE.Shape());
+armBody(dist, 'distal', L2, mm(26), mm(16), -mm(54), [[mm(25), mm(-19)], [mm(86), mm(-11)], [mm(86), mm(11)], [mm(25), mm(19)]], M.pla);
+for (const [x, z] of [[mm(30), mm(-21.5)], [mm(30), mm(21.5)], [mm(80), mm(-14.5)], [mm(80), mm(14.5)]]) {
+  dist.add(mesh('tornillo_dist', cyl(mm(1.5), mm(1.2), 16), M.steel, x, -mm(41.4), z));
+  dist.add(mesh('tornillo_dist_hex', cyl(mm(0.7), mm(0.4), 6), M.black, x, -mm(40.7), z));
+}
+dist.add(mesh('rodamiento_codo_vis', new THREE.TorusGeometry(mm(13), mm(1), 10, 48).rotateX(Math.PI / 2), M.steel, 0, -mm(40.4), 0));
+// wrist servo on top of the tip
+const servo = new THREE.Group(); servo.name = 'servo_muneca'; servo.position.set(L2 - mm(6), -mm(42), 0); dist.add(servo);
+servo.add(mesh('servo_cuerpo', new THREE.BoxGeometry(mm(22.8), mm(22), mm(12.2)), M.black, 0, mm(11), 0));
+servo.add(mesh('servo_orejas', new THREE.BoxGeometry(mm(32), mm(2.5), mm(12.2)), M.black, 0, mm(17), 0));
+servo.add(mesh('servo_tapa', new THREE.BoxGeometry(mm(22.8), mm(5), mm(12.2)), M.black, 0, mm(24.5), 0));
+servo.add(mesh('servo_eje', cyl(mm(2.4), mm(4), 16), M.steel, mm(6), mm(29), 0));
+dist.add(mesh('montaje_muneca', cyl(mm(14), mm(4), 40), M.pla, L2, -mm(56), 0));
+
+// ---------- Wrist + gripper ----------
+const wrist = new THREE.Group(); wrist.name = 'muneca'; wrist.position.set(L2, -mm(58), 0); dist.add(wrist);
+const grip = new THREE.Group(); grip.name = 'pinza'; wrist.add(grip);
+grip.add(mesh('pinza_placa_sup', new THREE.BoxGeometry(mm(42), mm(4), mm(32)), M.pla, 0, -mm(2), 0));
+grip.add(mesh('pinza_caja', new THREE.BoxGeometry(mm(40), mm(32), mm(14)), M.white, 0, -mm(4) - mm(16), mm(8)));
+{
+  const sv = new THREE.Group(); sv.name = 'servo_pinza'; sv.position.set(mm(5), -mm(20), 0); grip.add(sv);
+  sv.add(mesh('servo_pinza_cuerpo', new THREE.BoxGeometry(mm(22.8), mm(12.2), mm(21)), M.black, 0, 0, -mm(9.5)));
+  sv.add(mesh('servo_pinza_orejas', new THREE.BoxGeometry(mm(32), mm(12.2), mm(2.5)), M.black, 0, 0, -mm(1.5)));
+  sv.add(mesh('servo_pinza_tapa', new THREE.BoxGeometry(mm(23.4), mm(12.8), mm(4)), M.black, 0, 0, -mm(19)));
+  for (const x of [-mm(13.5), mm(13.5)]) sv.add(mesh('servo_pinza_tornillo', cyl(mm(1.4), mm(1.2), 12).rotateX(Math.PI / 2), M.steel, x, 0, -mm(0.1)));
+}
+const FZ = mm(15);
+const gears = [];
+for (const s of [-1, 1]) {
+  const g = new THREE.Mesh(new THREE.ExtrudeGeometry(gearShape(14, mm(11.6), mm(10)), { depth: mm(3), bevelEnabled: false }), M.white);
+  g.name = s < 0 ? 'engrane_izq' : 'engrane_der';
+  g.position.set(s * mm(11.3), -mm(17), FZ); g.userData.s = s; grip.add(g); gears.push(g);
+  grip.add(mesh('tornillo_engrane', cyl(mm(2.2), mm(1.5), 16).rotateX(Math.PI / 2), M.steel, s * mm(11.3), -mm(17), FZ + mm(3.6)));
+}
+const LINK = mm(26), OUT = mm(11.3), GY = -mm(17), IN = [mm(4), -mm(36)];
+const D = [IN[0] - OUT, IN[1] - GY];
+const links = [], fingers = [];
+const linkGeo = new THREE.BoxGeometry(mm(5), LINK + mm(5), mm(3)).translate(0, -LINK / 2, 0);
+const boltGeo = cyl(mm(2), mm(1.6), 16).rotateX(Math.PI / 2);
+for (const s of [-1, 1]) {
+  for (const [kind, px, py] of [['ext', s * OUT, GY], ['int', s * IN[0], IN[1]]]) {
+    const L = new THREE.Group(); L.name = 'link'; L.position.set(px, py, FZ + mm(4.5)); L.userData.s = s; grip.add(L); links.push(L);
+    L.add(mesh('eslabon_' + kind, linkGeo, M.white));
+    L.add(mesh('perno_' + kind, boltGeo, M.steel, 0, 0, mm(2.2)));
+  }
+  const f = new THREE.Group(); f.name = s < 0 ? 'dedo_izq' : 'dedo_der'; f.userData.s = s; grip.add(f); fingers.push(f);
+  const dx = s * D[0], dy = D[1], dl = Math.hypot(dx, dy);
+  const con = mesh('dedo_conector', new THREE.BoxGeometry(mm(5), dl + mm(5), mm(3)), M.white, dx / 2, dy / 2, mm(4.5));
+  con.rotation.z = Math.atan2(dx, -dy) * -1; f.add(con);
+  f.add(mesh('dedo', new THREE.BoxGeometry(mm(6), mm(34), mm(11)), M.white, dx, dy - mm(14), mm(2)));
+  f.add(mesh('perno_dedo', boltGeo, M.steel, 0, 0, mm(6.7)));
+  f.add(mesh('perno_dedo2', boltGeo, M.steel, dx, dy, mm(6.7)));
+}
+const tcp = new THREE.Object3D(); tcp.name = 'TCP'; grip.add(tcp);
+
+
+// ============================================================================
+//  ROBOT ARMADO: sombras, materiales y articulaciones
+// ============================================================================
+robot.remove(robot.getObjectByName("tabla_MDF"));            // en su lugar va el piso del laboratorio
+robot.traverse(o => {
+  if (!o.isMesh) return;
+  o.castShadow = true; o.receiveShadow = true;
+  if (/_tapa_(sup|inf)$/.test(o.name)) o.material = M.alu;     // NEMA 17: cuerpo negro, tapas de aluminio
+});
+scene.add(robot);
+
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const easeIO = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+
+function refsOf(root) {
+  const r = { gears: [], links: [], fingers: [], carriage: null };
+  root.traverse(o => {
+    if (o.name === "carro_Z") r.carriage = o;
+    else if (o.name === "J1_proximal") r.prox = o;
+    else if (o.name === "J2_distal") r.dist = o;
+    else if (o.name === "muneca") r.wrist = o;
+    else if (o.name === "TCP") r.tcp = o;
+    else if (o.name.startsWith("engrane_")) r.gears.push(o);
+    else if (o.name === "link") r.links.push(o);
+    else if (o.isGroup && o.name.startsWith("dedo_")) r.fingers.push(o);
+  });
+  return r;
+}
+// pose: { sh, el (°), depth (mm abajo desde el home, como el firmware), wr (° de la muñeca), gp (0 = cerrada .. 1 = abierta) }
+function applyPose(r, v) {
+  r.carriage.position.y = Z_TOP - mm(v.depth);
+  r.prox.rotation.y = rad(v.sh);
+  r.dist.rotation.y = rad(v.el);
+  r.wrist.rotation.y = rad(v.wr + 90);
+  const phi = Math.asin(Math.min((6 + 28 * clamp(v.gp, 0, 1)) / 52, 0.95));
+  for (const g of r.gears) g.rotation.z = g.userData.s * phi;
+  for (const L of r.links) L.rotation.z = L.userData.s * phi;
+  for (const f of r.fingers) {
+    const s = f.userData.s;
+    f.position.set(s * OUT + s * LINK * Math.sin(phi), GY - LINK * Math.cos(phi), FZ + mm(4.5));
+  }
+  r.tcp.position.set(0, GY - LINK * Math.cos(phi) + D[1] - mm(31), FZ);
+}
+const R = refsOf(robot);
+
+// fantasma (a dónde va a ir al soltar): copia del carro con material cian translúcido
+const ghostMat = new THREE.MeshStandardMaterial({ color: 0x35c8dc, emissive: 0x0d5a66, transparent: true, opacity: 0.38, depthWrite: false, roughness: 0.5 });
+const ghostCar = R.carriage.clone(true);
+ghostCar.traverse(o => { if (o.isMesh) { o.material = ghostMat; o.castShadow = false; o.receiveShadow = false; } });
+ghostCar.visible = false;
+robot.add(ghostCar);
+const G = refsOf(ghostCar);
+G.carriage = ghostCar;
+function isUnder(o, root) { for (let p = o; p; p = p.parent) if (p === root) return true; return false; }
+function showGhost(mode) {
+  const root = mode === "z" ? ghostCar : (mode === "muneca" || mode === "apertura") ? G.wrist : G.prox;
+  ghostCar.traverse(o => { if (o.isMesh) o.visible = isUnder(o, root); });
+  ghostCar.visible = true;
+}
+
+// vista desde arriba: lo que está encima del brazo (tapa, carro, motores) casi transparente
+const seeMats = new Map();
+function seeMat(m) {
+  if (!seeMats.has(m)) { const c = m.clone(); c.transparent = true; c.opacity = 0.14; c.depthWrite = false; seeMats.set(m, c); }
+  return seeMats.get(m);
+}
+const seeList = [];
+robot.traverse(o => { if (o.isMesh && !isUnder(o, ghostCar) && !isUnder(o, R.wrist)) seeList.push({ o, mat: o.material }); });
+const _wp = new THREE.Vector3();
+function updateSeeThrough() {
+  const see = !intro && camState().el > 60;
+  const muneca = dragMode === "muneca";
+  const y0 = muneca ? tcpWorld().y + 0.05 : R.carriage.position.y - 0.005;
+  for (const c of seeList) {
+    let hide = false;
+    if (see && (muneca || !isUnder(c.o, R.prox))) { c.o.getWorldPosition(_wp); hide = _wp.y > y0; }
+    const want = hide ? seeMat(c.mat) : c.mat;
+    if (c.o.material !== want) c.o.material = want;
+  }
+}
+
+// rastro de la punta de la pinza
+const trailPts = [];
+const trailGeo = new THREE.BufferGeometry();
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.85 }));
+trail.frustumCulled = false;
+scene.add(trail);
+function addTrail() {
+  const p = new THREE.Vector3(); R.tcp.getWorldPosition(p);
+  const last = trailPts[trailPts.length - 1];
+  if (!last || last.distanceToSquared(p) > 4e-6) {
+    trailPts.push(p);
+    if (trailPts.length > 700) trailPts.shift();
+    trailGeo.setFromPoints(trailPts);
+  }
+}
+function clearTrail() { trailPts.length = 0; trailGeo.setFromPoints([]); }
+
+// ============================================================================
+//  MOVIMIENTO COMO EL REAL (perfil de AccelStepper) — en vivo con el robot
+// ============================================================================
+const SPEED = { vel: 300, acel: 300, carga: 50 };
+const PASOS_X = 2.575, PASOS_Y = 4.11, PASOS_Z = 25, ARR = 0.434, SERVO_S = 0.35;
+const now = () => performance.now() / 1000;
+class Seg {
+  constructor(frm, to, pasos, vel, acel, dur) {
+    this.frm = frm; this.to = to; this.confirmed = false;
+    this.servo = dur != null;
+    if (this.servo) { this.T = dur; return; }
+    this.d = Math.max(0, pasos); this.v = Math.max(1, vel); this.a = Math.max(1, acel);
+    if (this.d >= this.v * this.v / this.a) { this.ta = this.v / this.a; this.T = 2 * this.ta + (this.d - this.v * this.v / this.a) / this.v; }
+    else { this.ta = Math.sqrt(this.d / this.a); this.T = 2 * this.ta; }
+  }
+  frac(t) {
+    if (this.T <= 0 || t >= this.T) return 1;
+    if (t <= 0) return 0;
+    if (this.servo) return easeIO(t / this.T);
+    const { a, ta, T, d } = this;
+    const s = t < ta ? 0.5 * a * t * t : t < T - ta ? 0.5 * a * ta * ta + a * ta * (t - ta) : d - 0.5 * a * (T - t) ** 2;
+    return clamp(s / d, 0, 1);
+  }
+  pose(t) { const f = this.frac(t), o = {}; for (const k in this.frm) o[k] = this.frm[k] + (this.to[k] - this.frm[k]) * f; return o; }
+}
+let shown = { sh: 0, el: 0, depth: 0, wr: 0, gp: 0.5 };
+let segs = [], segT0 = 0;
+const pasos = (f, t) => Math.max(Math.abs(t.sh - f.sh) * PASOS_X,
+                                 Math.abs((t.el - f.el) + (1 - ARR) * (t.sh - f.sh)) * PASOS_Y,
+                                 Math.abs(t.depth - f.depth) * PASOS_Z);
+const acelAhora = p => SPEED.acel * (p.gp < 0.5 ? SPEED.carga / 100 : 1);   // "modo carga" del firmware
+function nowPose() { return segs.length ? segs[0].pose(now() - segT0) : { ...shown }; }
+function finishCurrent() { if (segs.length) shown = { ...segs[0].to }; }
+function startMove(partial) {
+  finishCurrent();
+  const frm = { ...shown }, to = { ...frm, ...partial };
+  const servo = "wr" in partial || "gp" in partial;
+  segs = [servo ? new Seg(frm, to, 0, 0, 0, SERVO_S) : new Seg(frm, to, pasos(frm, to), SPEED.vel, acelAhora(frm))];
+  segT0 = now();
+}
+function finishMotion() {
+  if (segs.length && segs[0].servo) { segs[0].confirmed = true; return; }
+  finishCurrent(); segs = [];
+}
+function setActual(p) { if (segs.length) segs.forEach(s => Object.assign(s.to, p)); else Object.assign(shown, p); }
+function freeze() { shown = nowPose(); segs = []; }
+function planSim(end) {   // sin robot: mismo orden que la compu (si sube: Z primero; si baja: el brazo primero)
+  const start = nowPose(), out = []; let cur = { ...start };
+  const arm = { sh: end.sh, el: end.el }, zed = { depth: end.depth };
+  for (const part of (end.depth < start.depth ? [zed, arm] : [arm, zed])) {
+    const to = { ...cur, ...part }, n = pasos(cur, to);
+    if (n > 0.5) out.push(new Seg(cur, to, n, SPEED.vel, acelAhora(cur)));
+    cur = to;
+  }
+  const to = { ...cur, wr: end.wr, gp: end.gp };
+  if (Math.abs(to.wr - cur.wr) > 0.01 || Math.abs(to.gp - cur.gp) > 0.001) out.push(new Seg(cur, to, 0, 0, 0, SERVO_S));
+  shown = start; segs = out; segT0 = now();
+}
+
+// ============================================================================
+//  CÁMARA: vistas con transición suave, encuadre en el espacio libre entre paneles
+// ============================================================================
+const VIEWS = {
+  "34":  { az: -38, el: 24, t: [0.01, 0.185, 0], size: 0.50 },
+  side:  { az: -90, el: 3, t: [0.04, 0.185, 0], size: 0.48 },
+  top:   { az: 180, el: 88.5, t: [0.06, 0.12, 0], size: 0.42 },
+};
+let view = "34", tween = null, frameH = 600, frameW = 400;
+function tcpWorld() { const p = new THREE.Vector3(); R.tcp.getWorldPosition(p); return p; }
+function camState() {
+  const off = camera.position.clone().sub(controls.target), d = off.length();
+  return { az: Math.atan2(-off.z, off.x) / RAD_ * 1, el: Math.asin(clamp(off.y / d, -1, 1)) / RAD_, d, t: controls.target.clone() };
+}
+const RAD_ = Math.PI / 180;
+function fitDist(size) {
+  const vf = camera.fov * RAD_;
+  return size * innerHeight / (2 * Math.tan(vf / 2) * Math.min(frameH * 0.92, frameW * 0.94));
+}
+function viewParams(name) {
+  if (name === "pinza" || name === "pinzaTop" || name === "pinzaFront") {
+    const t = tcpWorld(); t.y += 0.038;
+    let az = camState().az, el = 22;
+    if (name === "pinzaTop") { az = 180; el = 88.5; }
+    if (name === "pinzaFront") { const phi = shown.sh + shown.el + shown.wr + 90; az = Math.atan2(-Math.cos(phi * RAD_), Math.sin(phi * RAD_)) / RAD_; el = 10; }
+    return { az, el, t, d: fitDist(0.15) };
+  }
+  const v = VIEWS[name];
+  return { az: v.az, el: v.el, t: new THREE.Vector3(...v.t), d: fitDist(v.size) };
+}
+function placeCam(az, el, d, t) {
+  const a = az * RAD_, e = el * RAD_;
+  controls.target.copy(t);
+  camera.position.set(t.x + d * Math.cos(e) * Math.cos(a), t.y + d * Math.sin(e), t.z - d * Math.cos(e) * Math.sin(a));
+  camera.lookAt(t);
+}
+function goView(name, instant = false) {
+  view = name;
+  const to = viewParams(name);
+  document.querySelectorAll("#segCam button").forEach(b => b.classList.toggle("on", b.dataset.cam === (name.startsWith("pinza") ? "pinza" : name)));
+  if (instant) { placeCam(to.az, to.el, to.d, to.t); tween = null; return; }
+  const fr = camState();
+  fr.az = to.az - norm180(to.az - fr.az);
+  tween = { fr, to, t0: now() };
+}
+function updateTween() {
+  if (!tween) return;
+  const u = easeIO((now() - tween.t0) / 0.75), { fr, to } = tween;
+  placeCam(fr.az + (to.az - fr.az) * u, fr.el + (to.el - fr.el) * u, fr.d + (to.d - fr.d) * u, fr.t.clone().lerp(to.t, u));
+  if (u >= 1) tween = null;
+}
+
+// ============================================================================
+//  MOVER EL ROBOT TOCANDO EL MODELO 3D
+// ============================================================================
+let dragMode = null, drag = null, ghost = null;
+const raycaster = new THREE.Raycaster();
+function hit(ev, plane) {
+  const r = canvas.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1), camera);
+  const p = new THREE.Vector3();
+  return raycaster.ray.intersectPlane(plane, p) ? p : null;
+}
+const ours = p => ({ x: p.x * 1000, y: -p.z * 1000, z: p.y * 1000 });
+const armPlane = () => new THREE.Plane(new THREE.Vector3(0, 1, 0), -(R.carriage.position.y - 0.03));
+const tipPlane = () => new THREE.Plane(new THREE.Vector3(0, 1, 0), -(tcpWorld().y + 0.038));
+
+function setDragMode(m) {
+  dragMode = m === "none" ? null : m;
+  drag = null; ghost = null; ghostCar.visible = false; $("ghostInfo").style.display = "none";
+  document.querySelectorAll("#segMove button").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
+  controls.enableRotate = !dragMode;
+  const hints = {
+    none: "Arrastra para girar · pellizca para zoom · doble toque = vista inicial",
+    pinza: "Arrastra: la punta sigue al dedo · al soltar se mueve el robot",
+    prox: "Arrastra: gira solo el proximal · al soltar se mueve el robot",
+    dist: "Arrastra: gira solo el distal · al soltar se mueve el robot",
+    z: "Arrastra arriba / abajo: sube o baja el carro · al soltar se mueve",
+    muneca: "Arrastra alrededor de la pinza para girarla · al soltar se mueve",
+    apertura: "Arrastra a la derecha = abrir, a la izquierda = cerrar",
+  };
+  $("hint").textContent = hints[m];
+  if (m === "pinza" || m === "prox" || m === "dist") goView("top");
+  else if (m === "z") goView("side");
+  else if (m === "muneca") goView("pinzaTop");
+  else if (m === "apertura") goView("pinzaFront");
+  else goView("34");
+}
+document.querySelectorAll("#segMove button").forEach(b => b.onclick = () => setDragMode(b.dataset.mode));
+document.querySelectorAll("#segCam button").forEach(b => b.onclick = () => {
+  if (dragMode && b.dataset.cam === "34") { setDragMode("none"); return; }
+  goView(b.dataset.cam);
+});
+canvas.addEventListener("dblclick", () => {
+  if (intro) return;
+  ({ pinza: "top", prox: "top", dist: "top", z: "side", muneca: "pinzaTop", apertura: "pinzaFront" })[dragMode]
+    ? goView(({ pinza: "top", prox: "top", dist: "top", z: "side", muneca: "pinzaTop", apertura: "pinzaFront" })[dragMode])
+    : goView("34");
+});
+
+function puedeMover() {
+  if (connected && !homed) { showError("Primero haz HOME"); return false; }
+  if (connected && current && current.kind === "home") { showError("Espera a que termine el HOME"); return false; }
+  return true;
+}
+const angle = (x, y, px, py) => Math.atan2(y - py, x - px) / RAD;
+canvas.addEventListener("pointerdown", ev => {
+  if (intro || !dragMode || !ev.isPrimary) return;
+  if (!puedeMover()) return;
+  const s = shown;
+  if (dragMode === "z") {
+    const p = hit(ev, new THREE.Plane(new THREE.Vector3(0, 0, 1), 0)); if (!p) return;
+    drag = { y0: p.y, d0: s.depth }; ghost = { depth: s.depth };
+  } else if (dragMode === "muneca" || dragMode === "apertura") {
+    const t = tcpWorld(), p = hit(ev, tipPlane());
+    drag = { x: ev.clientX, ang: p ? Math.atan2(-p.z + t.z, p.x - t.x) / RAD : 0, wr: s.wr, g0: s.gp };
+    ghost = { wr: s.wr, gp: s.gp };
+  } else {
+    const p = hit(ev, armPlane()); if (!p) return;
+    const q = ours(p), f = fk(s.sh, s.el);
+    const piv = dragMode === "prox" ? [0, 0] : [f.ex, f.ey];
+    drag = { x: q.x, y: q.y, tx: f.tx, ty: f.ty, a1: s.sh, a2: s.el, ang: angle(q.x, q.y, piv[0], piv[1]) };
+    ghost = { sh: s.sh, el: s.el, razon: null };
+  }
+  canvas.setPointerCapture(ev.pointerId);
+  showGhost(dragMode);
+  updateGhost();
+});
+canvas.addEventListener("pointermove", ev => {
+  if (!drag || !ev.isPrimary) return;
+  if (dragMode === "z") {
+    const p = hit(ev, new THREE.Plane(new THREE.Vector3(0, 0, 1), 0)); if (!p) return;
+    ghost.depth = Math.round(clamp(drag.d0 - (p.y - drag.y0) * 1000, 0, Z_MAX));
+  } else if (dragMode === "muneca") {
+    const t = tcpWorld(), p = hit(ev, tipPlane()); if (!p) return;
+    if (Math.hypot(p.x - t.x, p.z - t.z) < 0.004) return;
+    const a = Math.atan2(-p.z + t.z, p.x - t.x) / RAD;
+    drag.wr += norm180(a - drag.ang); drag.ang = a;
+    ghost.wr = Math.round(clamp(drag.wr, -90, 90));
+  } else if (dragMode === "apertura") {
+    ghost.gp = clamp(drag.g0 + (ev.clientX - drag.x) * 0.0045, 0, 1);
+  } else {
+    const p = hit(ev, armPlane()); if (!p) return;
+    const { x, y } = ours(p);
+    let poseEn, razon = null;
+    if (dragMode === "pinza") {
+      drag.tx += x - drag.x; drag.ty += y - drag.y; drag.x = x; drag.y = y;
+      const f = fk(ghost.sh, ghost.el), sx = f.tx, sy = f.ty, cerca = ghost.el;
+      poseEn = t => { const q = ikValida(sx + (drag.tx - sx) * t, sy + (drag.ty - sy) * t, cerca); return q && { a1: q.a1, a2: q.a2 }; };
+      if (!poseEn(1)) {
+        const r = Math.hypot(drag.tx, drag.ty);
+        if (r > L1MM + L2MM) razon = "la pinza no llega tan lejos";
+        else if (r < L2MM - L1MM) razon = "punto demasiado pegado a la columna";
+        else { const q = ik(drag.tx, drag.ty).sort((a, b) => Math.abs(a.a2 - cerca) - Math.abs(b.a2 - cerca))[0]; razon = motivo(q.a1, q.a2) || "fuera de límite"; }
+      }
+    } else {
+      const f = fk(ghost.sh, ghost.el), piv = dragMode === "prox" ? [0, 0] : [f.ex, f.ey];
+      if (Math.hypot(x - piv[0], y - piv[1]) < 12) return;
+      const a = angle(x, y, piv[0], piv[1]), d = norm180(a - drag.ang); drag.ang = a;
+      const a10 = ghost.sh, a20 = ghost.el, val = (a1, a2) => poseValida(a1, a2) ? { a1, a2 } : null;
+      if (dragMode === "prox") { drag.a1 += d; poseEn = t => val(a10 + (drag.a1 - a10) * t, a20); razon = motivo(drag.a1, a20); }
+      else { drag.a2 += d; poseEn = t => val(a10, a20 + (drag.a2 - a20) * t); razon = motivo(a10, drag.a2); }
+    }
+    const q = razon ? masLejos(poseEn) : poseEn(1);
+    if (q) { ghost.sh = q.a1; ghost.el = q.a2; }
+    ghost.razon = razon;
+  }
+  updateGhost();
+});
+function endDrag() {
+  if (!drag) return;
+  drag = null;
+  const g = ghost, s = shown, mode = dragMode;
+  ghost = null; ghostCar.visible = false; $("ghostInfo").style.display = "none";
+  if (!g) return;
+  if (mode === "z") { if (Math.abs(g.depth - s.depth) >= 1) mandar({ depth: g.depth }, `gz${g.depth}`, "z"); }
+  else if (mode === "muneca") { if (Math.abs(g.wr - s.wr) >= 1) mandar({ wr: g.wr }, `sm${clamp(Math.round(munecaRecta - g.wr), 0, 180)}`, "muneca"); }
+  else if (mode === "apertura") { if (Math.abs(g.gp - s.gp) > 0.01) mandar({ gp: g.gp }, `sp${Math.round(cal.cerrada + (cal.abierta - cal.cerrada) * g.gp)}`, "pinza"); }
+  else if (Math.abs(g.sh - s.sh) > 0.3 || Math.abs(g.el - s.el) > 0.3) mandar({ sh: g.sh, el: g.el }, `a${g.sh.toFixed(1)},${g.el.toFixed(1)}`, "brazo");
+}
+canvas.addEventListener("pointerup", endDrag);
+canvas.addEventListener("pointercancel", endDrag);
+function updateGhost() {
+  if (!ghost) return;
+  applyPose(G, { ...shown, ...ghost });
+  const gi = $("ghostInfo");
+  let txt;
+  if ("depth" in ghost) txt = `→ Z ${ghost.depth} mm abajo`;
+  else if ("wr" in ghost) txt = `→ muñeca ${ghost.wr.toFixed(0)}° · pinza ${(ghost.gp * 100).toFixed(0)}%`;
+  else { const f = fk(ghost.sh, ghost.el); txt = `→ x ${f.tx.toFixed(0)} y ${f.ty.toFixed(0)} · θ1 ${ghost.sh.toFixed(0)}° θ2 ${ghost.el.toFixed(0)}°`; }
+  gi.innerHTML = txt + (ghost.razon ? `<small>LÍMITE: ${ghost.razon}</small>` : "");
+  gi.style.display = "block";
+}
+// Manda un movimiento: con robot va por la cola; sin robot, solo se anima (simulación)
+function mandar(partial, cmd, key) {
+  if (connected) enqueueKey(cmd, kindOf(cmd), key);
+  else planSim({ ...nowPose(), ...partial });
+}
+
+// ============================================================================
+//  ENTRADA: ensamble sobrio (piezas que se insertan en línea recta) + voz de Jarvis
+// ============================================================================
+const STAGES = [
+  ["Base", "Aloja el motor Z · NEMA 17"], ["Columna", "3 barras de acero lisas"], ["Tornillo sinfín", "Cople flexible al motor Z"],
+  ["Carro Z", "2× NEMA 17 · carrera 134 mm"], ["Brazo proximal", "93 mm · θ1 −90° / +90°"], ["Brazo distal", "106.5 mm · θ2 −115° / +120°"],
+  ["Pinza", "Servo MG90S · 2 dedos · muñeca"], ["Tapa superior", "Cierra la columna"],
+];
+const GAP = 1.3, S0 = 1.6, A_END = S0 + 6 * GAP + 1.7, T_END = 17.0;
+const startOf = st => st === 7 ? S0 + 6 * GAP + 0.7 : S0 + st * GAP;
+let intro = null;
+const introAudio = new Audio("voces/intro.mp3"), homeAudio = new Audio("voces/home_listo.mp3");
+homeAudio.preload = introAudio.preload = "auto";
+function stageOf(m) {
+  if (isUnder(m, R.wrist)) return 6; if (isUnder(m, R.dist)) return 5; if (isUnder(m, R.prox)) return 4; if (isUnder(m, R.carriage)) return 3;
+  const n = m.name;
+  if (n.startsWith("barra")) return 1; if (n.startsWith("cople") || n.startsWith("tornillo")) return 2; if (n.startsWith("tapa")) return 7; return 0;
+}
+function buildIntro() {
+  const parts = [], anchors = STAGES.map(() => [new THREE.Vector3(), 0]);
+  const wp = new THREE.Vector3(), wq = new THREE.Quaternion();
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  robot.traverse(m => {
+    if (!m.isMesh || isUnder(m, ghostCar)) return;
+    const st = stageOf(m);
+    m.getWorldPosition(wp);
+    anchors[st][0].add(wp); anchors[st][1]++;
+    const out = new THREE.Vector3(wp.x + 0.04, 0, wp.z); if (out.lengthSq() < 1e-8) out.set(1, 0, 0); out.normalize();
+    const off = out.multiplyScalar(0.045).add(new THREE.Vector3(0, 0.14 + st * 0.012, 0));
+    m.parent.getWorldQuaternion(wq); off.applyQuaternion(wq.invert());
+    parts.push({ m, st, p0: m.position.clone(), off, start: startOf(st) + (st === 7 ? 0 : rnd() * 0.3) });
+  });
+  return { parts, anchors: anchors.map(([v, n]) => v.divideScalar(n || 1)), t: 0, last: now() };
+}
+function startIntro() {
+  setDragMode("none"); goView("34", true); clearTrail();
+  $("ui").classList.add("hidden"); $("intro").style.display = "block";
+  intro = buildIntro();
+}
+function endIntro() {
+  if (!intro) return;
+  for (const p of intro.parts) { p.m.position.copy(p.p0); p.m.visible = true; }
+  intro = null;
+  $("intro").style.display = "none"; $("ui").classList.remove("hidden");
+  lastIntro = false; layout(); goView("34", true);
+}
+function runIntro() {
+  const tNow = now(); intro.t += tNow - intro.last; intro.last = tNow;
+  const t = intro.t;
+  if (t >= T_END) { endIntro(); return; }
+  let landed = 0;
+  for (const p of intro.parts) {
+    const u = clamp((t - p.start) / 1.1, 0, 1);
+    p.m.visible = u > 0;
+    const k = (1 - u) ** 3;
+    p.m.position.set(p.p0.x + p.off.x * k, p.p0.y + p.off.y * k, p.p0.z + p.off.z * k);
+    if (u >= 1) landed++;
+  }
+  // cámara: gira alrededor mientras se arma y llega a la vista de presentación
+  const to = viewParams("34"), k = easeIO(t / (A_END + 0.8));
+  placeCam(to.az - (1 - k) * 150, to.el + (1 - k) * 14, to.d * (1 + 0.35 * (1 - k)), to.t);
+  // textos
+  const titleOn = t > 0.2 && t < 3.0;
+  $("iTitle").style.opacity = titleOn ? 1 : 0;
+  $("iRule").style.width = t > 0.2 ? "70%" : "0";
+  let cur = -1; for (let s = 0; s < 8; s++) if (t >= startOf(s)) cur = s;
+  const stOn = cur >= 0 && t < A_END + 0.3;
+  $("iStage").style.opacity = stOn ? 1 : 0;
+  const svg = ["lead1", "lead2", "leadDot"].map($);
+  if (stOn) {
+    $("iStageN").textContent = `${String(cur + 1).padStart(2, "0")} / 08`;
+    $("iStageName").textContent = STAGES[cur][0].toUpperCase();
+    $("iStageSub").textContent = STAGES[cur][1];
+    const a = intro.anchors[cur].clone().project(camera), box = $("iStage").getBoundingClientRect();
+    const qx = (a.x + 1) / 2 * innerWidth, qy = (1 - a.y) / 2 * innerHeight;
+    const kk = easeIO((t - startOf(cur)) / 0.6), x0 = box.right + 10, y0 = box.top + box.height / 2, x1 = x0 + 24;
+    svg[0].setAttribute("x1", x0); svg[0].setAttribute("y1", y0); svg[0].setAttribute("x2", x1); svg[0].setAttribute("y2", y0);
+    svg[1].setAttribute("x1", x1); svg[1].setAttribute("y1", y0);
+    svg[1].setAttribute("x2", x1 + (qx - x1) * kk); svg[1].setAttribute("y2", y0 + (qy - y0) * kk);
+    svg[2].setAttribute("cx", qx); svg[2].setAttribute("cy", qy); svg[2].style.opacity = kk >= 1 ? 1 : 0;
+    svg.forEach(e => e.style.display = "");
+  } else svg.forEach(e => e.style.display = "none");
+  const progOn = t > 1.2 && t < A_END + 0.4;
+  $("iProg").style.opacity = progOn ? 1 : 0;
+  $("iProgFill").style.width = (landed / intro.parts.length * 100) + "%";
+  $("iProgN").textContent = `${String(landed).padStart(3, "0")} / ${intro.parts.length} PIEZAS`;
+  $("iDone").style.opacity = t > A_END && t < T_END - 0.8 ? 1 : 0;
+  document.querySelectorAll("#intro .bar").forEach(b => b.style.height = t > T_END - 1.2 ? "0" : "7vh");
+}
+$("tapStart").onclick = $("start").onclick = () => {
+  if (!$("start").dataset.ready) return;
+  $("start").style.display = "none";
+  introAudio.currentTime = 0; introAudio.play().catch(() => {});
+  homeAudio.muted = true;   // iOS: hay que "desbloquear" cada audio con un toque
+  homeAudio.play().then(() => { homeAudio.pause(); homeAudio.currentTime = 0; homeAudio.muted = false; }).catch(() => { homeAudio.muted = false; });
+  startIntro();
+};
+$("intro").style.pointerEvents = "none";
+document.addEventListener("pointerdown", () => { if (intro && intro.t > 0.6) { introAudio.pause(); endIntro(); } }, true);
+
+// ============================================================================
+//  CICLO DE DIBUJO
+// ============================================================================
+function layout() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  const top = $("top").getBoundingClientRect(), sheet = $("sheet").getBoundingClientRect();
+  const free0 = intro ? 0 : top.bottom, free1 = intro ? h : sheet.top;
+  frameH = Math.max(160, free1 - free0); frameW = w;
+  const dy = (free0 + free1) / 2 - h / 2;
+  if (intro) camera.clearViewOffset(); else camera.setViewOffset(w, h, 0, -dy, w, h);
+  camera.updateProjectionMatrix();
+  const y = top.bottom + 8;
+  $("stop").style.top = y + "px";
+  $("hint").style.top = y + "px";
+  for (const id of ["errBanner", "okBanner", "homeWarn", "noBle"]) { $(id).style.top = (y + 70) + "px"; }
+  $("ghostInfo").style.top = (y + 32) + "px";
+}
+addEventListener("resize", () => { layout(); if (!intro) goView(view, true); });
+$("btnFold").onclick = () => {
+  const sh = $("sheet");
+  sh.classList.toggle("folded");
+  const folded = sh.classList.contains("folded");
+  $("btnFold").textContent = folded ? "▴" : "▾";
+  if (folded) document.querySelectorAll("#sheet .tabs button[data-tab]").forEach(b => b.classList.remove("on"));
+  else if (!document.querySelector("#sheet .tabs button.on")) { document.querySelector('[data-tab="tEjes"]').classList.add("on"); }
+  layout(); goView(view);
+};
+let lastIntro = false;
+function frame() {
+  requestAnimationFrame(frame);
+  if (!!intro !== lastIntro) { lastIntro = !!intro; layout(); }
+  if (segs.length) {
+    const sg = segs[0], t = now() - segT0;
+    shown = sg.pose(t);
+    if (t >= sg.T && (!connected || sg.confirmed)) { shown = { ...sg.to }; segs.shift(); segT0 = now(); }
+  }
+  applyPose(R, shown);
+  if (segs.length) addTrail();
+  if (intro) runIntro();
+  else { updateTween(); if (!tween) controls.update(); }
+  updateSeeThrough();
+  const f = fk(shown.sh, shown.el);
+  $("rX").textContent = f.tx.toFixed(0); $("rY").textContent = f.ty.toFixed(0); $("rZ").textContent = shown.depth.toFixed(0);
+  $("rProx").textContent = shown.sh.toFixed(0) + "°"; $("rCodo").textContent = shown.el.toFixed(0) + "°";
+  $("rPin").textContent = (shown.gp * 100).toFixed(0) + "%";
+  renderer.render(scene, camera);
+}
+
+// ============================================================================
+//  GEOMETRÍA Y LÍMITES (los mismos que el firmware scara_final.cpp), en mm
+// ============================================================================
+const rad = THREE.MathUtils.degToRad;
+const L1MM = 93.0, L2MM = 106.5, Z_MAX = 134;
+const X_CERO = 91.55, Y_CERO = 63.1, ARRASTRE = 0.434, TOL = 0.5;
+const CODO_SWITCH = -(Y_CERO + (1 - ARRASTRE) * X_CERO);   // -114.9°: el switch del distal va en el proximal
+const RAD = Math.PI / 180;
+function poseValida(a1, a2) {
+  if (X_CERO - a1 < 0) return false;
+  if (a2 < CODO_SWITCH - TOL) return false;
+  if (a1 < -90 - TOL || a1 > 90 + TOL) return false;
+  if (a2 < -120 - TOL || a2 > 120 + TOL) return false;
+  if (a1 + a2 > 180 + TOL) return false;
+  if (a1 + a2 < -180 - TOL) return false;
+  return true;
+}
+function motivo(a1, a2) {
+  if (X_CERO - a1 < 0) return "el proximal pasaría de su switch";
+  if (a2 < CODO_SWITCH - TOL) return `el codo choca con el switch del distal (llega hasta ${CODO_SWITCH.toFixed(0)}°)`;
+  if (a1 < -90 - TOL || a1 > 90 + TOL) return "el proximal solo gira de −90° a 90°";
+  if (a2 < -120 - TOL || a2 > 120 + TOL) return "el codo solo gira de −120° a 120°";
+  if (a1 + a2 > 180 + TOL) return "el distal no puede apuntar más allá de 180°";
+  if (a1 + a2 < -180 - TOL) return "la pinza pegaría con la columna Z";
+  return null;
+}
+function fk(a1, a2) {
+  const ex = L1MM * Math.cos(a1 * RAD), ey = L1MM * Math.sin(a1 * RAD);
+  return { ex, ey, tx: ex + L2MM * Math.cos((a1 + a2) * RAD), ty: ey + L2MM * Math.sin((a1 + a2) * RAD) };
+}
+function norm180(a) { while (a > 180) a -= 360; while (a < -180) a += 360; return a; }
+function ik(x, y) {
+  let c = (x * x + y * y - L1MM * L1MM - L2MM * L2MM) / (2 * L1MM * L2MM);
+  if (c > 1 && c < 1.001) c = 1;
+  if (c > 1 || c < -1) return [];
+  return [-1, 1].map(lado => {
+    const a2 = lado * Math.acos(c) / RAD;
+    const a1 = norm180(Math.atan2(y, x) / RAD - Math.atan2(L2MM * Math.sin(a2 * RAD), L1MM + L2MM * Math.cos(a2 * RAD)) / RAD);
+    return { a1, a2 };
+  });
+}
+function ikValida(x, y, cerca) {
+  const s = ik(x, y).filter(q => poseValida(q.a1, q.a2)).sort((a, b) => Math.abs(a.a2 - cerca) - Math.abs(b.a2 - cerca));
+  return s.length ? s[0] : null;
+}
+function masLejos(poseEn) {   // el robot se detiene en el límite: la pose válida más lejana en el camino
+  let lo = 0, hi = 1, mejor = poseEn(0);
+  for (let i = 0; i < 18; i++) { const mid = (lo + hi) / 2, q = poseEn(mid); if (q) { mejor = q; lo = mid; } else hi = mid; }
+  return mejor;
+}
+
+// ============================================================================
+//  BLUETOOTH Y COLA DE COMANDOS (igual que antes: un comando a la vez)
+// ============================================================================
 const SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
-const RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";   // teléfono -> ESP32
-const TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";   // ESP32 -> teléfono
+const RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+const TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
 const TIMEOUT_S = { home: 150, move: 60, servo: 5, query: 5, cal: 5, other: 30 };
-
 let device = null, rxChar = null, buffer = "";
 let queue = [], current = null, timer = null;
 let homed = false, connected = false;
+const servos = { mun: 73, pin: 90 };
+let munecaRecta = 73;
+const cal = { abierta: 140, cerrada: 30 };
+const gpDe = raw => { const span = cal.abierta - cal.cerrada; return span ? clamp((raw - cal.cerrada) / span, 0, 1) : 0.5; };
 
-const $ = id => document.getElementById(id);
-
-// ---------- registro en la consola ----------
 function log(cls, text) {
-  const el = $("log");
-  const t = new Date().toTimeString().slice(0, 8);
-  const div = document.createElement("div");
+  const el = $("log"), div = document.createElement("div");
   div.className = cls;
-  div.textContent = `${t} ${cls === "tx" ? "→" : cls === "in" ? "·" : "←"} ${text}`;
+  div.textContent = `${new Date().toTimeString().slice(0, 8)} ${cls === "tx" ? "→" : cls === "in" ? "·" : "←"} ${text}`;
   el.appendChild(div);
   while (el.childNodes.length > 400) el.removeChild(el.firstChild);
   el.scrollTop = el.scrollHeight;
 }
 function showError(text) {
-  const b = $("errBanner");
-  b.textContent = text; b.classList.add("show");
-  clearTimeout(showError.t); showError.t = setTimeout(() => b.classList.remove("show"), 6000);
+  const b = $("errBanner"); b.textContent = text; b.classList.add("show");
+  clearTimeout(showError.t); showError.t = setTimeout(() => b.classList.remove("show"), 5000);
 }
-
-// ---------- estado de la pantalla ----------
+function showOk(text) {
+  const b = $("okBanner"); b.textContent = text; b.classList.add("show");
+  clearTimeout(showOk.t); showOk.t = setTimeout(() => b.classList.remove("show"), 4000);
+}
 function refreshUi() {
   const pill = $("pill");
   pill.className = "pill" + (connected ? (current ? " busy" : " on") : "");
   const moviendo = current && (current.kind === "move" || current.kind === "home");
-  $("pillText").textContent = !connected ? "Desconectado" : current ? (moviendo ? "Moviendo…" : "Esperando…") : homed ? "Listo" : "Conectado";
+  $("pillText").textContent = !connected ? "Sin conexión" : current ? (moviendo ? "Moviendo…" : "Esperando…") : homed ? "Listo" : "Conectado";
   $("btnConnect").textContent = connected ? "DESCONECTAR" : "CONECTAR";
   $("btnHome").disabled = !connected;
   $("homeWarn").classList.toggle("show", connected && !homed);
   document.querySelectorAll(".needHome").forEach(el => el.disabled = !(connected && homed));
 }
 
-// ---------- Bluetooth ----------
 async function connect() {
-  if (!navigator.bluetooth) { $("noBle").classList.add("show"); return; }
+  if (!navigator.bluetooth) { $("noBle").classList.add("show"); setTimeout(() => $("noBle").classList.remove("show"), 6000); return; }
   try {
-    device = await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: "SCARA" }, { services: [SERVICE] }],
-      optionalServices: [SERVICE],
-    });
+    device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: "SCARA" }, { services: [SERVICE] }], optionalServices: [SERVICE] });
     device.addEventListener("gattserverdisconnected", onDisconnected);
     log("in", "Conectando a " + (device.name || "robot") + "…");
     const server = await device.gatt.connect();
@@ -289,13 +1177,11 @@ async function connect() {
     const txChar = await service.getCharacteristic(TX);
     await txChar.startNotifications();
     txChar.addEventListener("characteristicvaluechanged", onNotify);
-    buffer = ""; connected = true; homed = false;
+    buffer = ""; connected = true; homed = false; segs = [];
     log("in", "Conectado. Pulsa HOME.");
     refreshUi();
     enqueue("?", "query");
-  } catch (e) {
-    log("er", "No se pudo conectar: " + e.message);
-  }
+  } catch (e) { log("er", "No se pudo conectar: " + e.message); }
 }
 function disconnect() { if (device && device.gatt.connected) device.gatt.disconnect(); }
 function onDisconnected() {
@@ -304,7 +1190,6 @@ function onDisconnected() {
   log("er", "Bluetooth desconectado. Vuelve a CONECTAR y haz HOME.");
   refreshUi();
 }
-
 const decoder = new TextDecoder();
 function onNotify(ev) {
   buffer += decoder.decode(ev.target.value);
@@ -315,24 +1200,22 @@ function onNotify(ev) {
     if (line) onLine(line);
   }
 }
-
 async function writeRaw(text) {
   if (!rxChar) return;
   const data = new TextEncoder().encode(text + "\n");
-  for (let i = 0; i < data.length; i += 20) {   // paquetes de 20 bytes: funciona con cualquier MTU
+  for (let i = 0; i < data.length; i += 20) {
     const chunk = data.slice(i, i + 20);
     if (rxChar.writeValueWithoutResponse) await rxChar.writeValueWithoutResponse(chunk);
     else await rxChar.writeValue(chunk);
   }
 }
-
-// ---------- cola: un comando a la vez ----------
 function kindOf(cmd) {
   const c = cmd.toLowerCase();
   if (c === "h" || c === "x" || c === "y" || c === "z") return "home";
   if (c === "?") return "query";
   if (c.startsWith("sm") || c.startsWith("sp")) return "servo";
   if (/^k[acrm]\d*$/.test(c)) return "cal";
+  if (/^v(r|[\d,.]*)$/.test(c)) return "cal";
   if (/^[acgm123]/.test(c)) return "move";
   return "other";
 }
@@ -341,125 +1224,136 @@ function enqueue(cmd, kind = kindOf(cmd)) {
   queue.push({ cmd, kind });
   dispatch();
 }
+function enqueueKey(cmd, kind, key) {
+  if (!connected) { showError("Primero CONECTA el robot"); return; }
+  const pend = queue.find(q => q.key === key);
+  if (pend) { pend.cmd = cmd; return; }
+  queue.push({ cmd, kind, key });
+  dispatch();
+}
+// El 3D arranca a moverse en cuanto el comando sale hacia el robot (en vivo)
+function animarComando(cmd) {
+  const c = cmd.toLowerCase();
+  let m = c.match(/^a(-?[\d.]+),(-?[\d.]+)(?:,(-?[\d.]+))?$/);
+  if (m) { const p = { sh: +m[1], el: +m[2] }; if (m[3] != null) p.depth = +m[3]; startMove(p); return; }
+  if ((m = c.match(/^gz(-?[\d.]+)$/))) { startMove({ depth: +m[1] }); return; }
+  if ((m = c.match(/^sm(\d+)$/))) { startMove({ wr: munecaRecta - +m[1] }); return; }
+  if ((m = c.match(/^sp(\d+)$/))) { startMove({ gp: gpDe(+m[1]) }); return; }
+}
 function dispatch() {
   if (current || !queue.length) return;
   current = queue.shift();
   log("tx", current.cmd);
   const enviado = current;
   writeRaw(current.cmd).catch(e => {
-    // No llegó al robot: no tiene caso esperar su respuesta.
     log("er", `No se pudo enviar "${enviado.cmd}": ${e.message}`);
-    if (device && !device.gatt.connected) { onDisconnected(); return; }   // se cayó el Bluetooth
+    if (device && !device.gatt.connected) { onDisconnected(); return; }
     if (current === enviado) finish(false);
   });
-  timer = setTimeout(() => { log("er", `Sin respuesta a "${current.cmd}"`); finish(false); },
-                     (TIMEOUT_S[current.kind] || 30) * 1000);
+  if (current.kind === "move" || current.kind === "servo") animarComando(current.cmd);
+  timer = setTimeout(() => { log("er", `Sin respuesta a "${current.cmd}"`); finish(false); }, (TIMEOUT_S[current.kind] || 30) * 1000);
   refreshUi();
 }
 function finish(ok) {
   clearTimeout(timer);
   const done = current; current = null;
-  if (done && done.kind === "home" && done.cmd === "h") { homed = ok; }
-  if (done && !ok && done.kind === "move") { queue = []; ghost = null; drawAll(); }  // si algo falló, no sigas
-  if (done && done.kind === "move" && ok) queue.push({ cmd: "?", kind: "query" });  // relee la pose real
+  if (done && (done.kind === "move" || done.kind === "servo")) { if (ok) finishMotion(); else freeze(); }
+  if (done && done.kind === "home" && done.cmd === "h") {
+    homed = ok;
+    if (ok) {   // como en la compu: voz y vista 3/4
+      homeAudio.currentTime = 0; homeAudio.play().catch(() => {});
+      setDragMode("none"); clearTrail();
+    }
+  }
+  if (done && !ok && done.kind === "move") queue = [];
+  if (done && ok && (done.kind === "move" || done.kind === "home")) queue.push({ cmd: "?", kind: "query" });
   refreshUi();
   dispatch();
 }
-function clearQueue() { clearTimeout(timer); queue = []; current = null; ghost = null; drag = null; drawAll(); }
-
-// ¿Esta línea cierra el comando en curso? (mismas reglas que la interfaz de la compu)
+function clearQueue() { clearTimeout(timer); queue = []; current = null; freeze(); }
 function closes(kind, line) {
   if (line.includes("PARO DE EMERGENCIA")) return false;
-  if (line.startsWith("Comando no valido")) return false;   // el robot no conoce ese comando
+  if (line.startsWith("Comando no valido")) return false;
   if (kind === "home") {
     if (line === "HOME COMPLETO") return true;
     if (line === "HOME INCOMPLETO" || line.startsWith("ERROR")) return false;
-    if (/homeado \(switch/.test(line) && current.cmd !== "h") return true;   // x / y / z solos
+    if (/homeado \(switch/.test(line) && current.cmd !== "h") return true;
     return null;
   }
   if (kind === "query") return line.startsWith("ESP32:") ? true : null;
-  if (kind === "cal") return (line.startsWith("Pinza cal:") || line.startsWith("Muneca cal:")) ? true : null;
+  if (kind === "cal") return (line.startsWith("Pinza cal:") || line.startsWith("Muneca cal:") || line.startsWith("Vel:")) ? true : null;
   if (kind === "servo") return (line.startsWith("Muneca en") || line.startsWith("Pinza en")) ? true : null;
   if (line === "Listo." || line.endsWith("pasos desde home.")) return true;
-  if (line.startsWith("ERROR") || line.startsWith("Comando no valido") || line.startsWith("Formato")) return false;
+  if (line.startsWith("ERROR") || line.startsWith("Formato")) return false;
   return null;
 }
-
-// ---------- respuestas del robot ----------
 function onLine(line) {
   const isErr = line.startsWith("ERROR") || line.startsWith("!!!");
   log(isErr ? "er" : "rx", line);
   if (isErr) showError(line);
-
-  if (line.startsWith("SCARA listo")) { homed = false; clearQueue(); refreshUi(); }   // el ESP32 se reinició
+  if (line.startsWith("SCARA listo")) { homed = false; clearQueue(); refreshUi(); }
   if (line.includes("PARO DE EMERGENCIA")) { homed = false; clearQueue(); refreshUi(); return; }
 
   let m = line.match(/Robot: proximal=(-?[\d.]+) codo=(-?[\d.]+) Z=(-?[\d.]+) mm/);
-  if (m) {
-    $("rProx").textContent = (+m[1]).toFixed(1) + "°";
-    $("rCodo").textContent = (+m[2]).toFixed(1) + "°";
-    $("rZ").textContent = (+m[3]).toFixed(1);
+  if (m && homed) {
     syncSlider("sProx", "vProx", +m[1]); syncSlider("sCodo", "vCodo", +m[2]); syncSlider("sZ", "vZ", +m[3]);
-    actualizarRobot(+m[1], +m[2], +m[3]);
+    setActual({ sh: +m[1], el: +m[2], depth: +m[3] });
   }
-  m = line.match(/Pinza: x=(-?[\d.]+) y=(-?[\d.]+) mm/);
-  if (m) { $("rX").textContent = (+m[1]).toFixed(1); $("rY").textContent = (+m[2]).toFixed(1); }
   m = line.match(/Servos: muneca=(\d+) pinza=(\d+)/);
-  if (m) { $("rServos").textContent = `${m[1]} / ${m[2]}`; syncSlider("sMun", "vMun", +m[1]); syncSlider("sPin", "vPin", +m[2]);
-           servos.mun = +m[1]; servos.pin = +m[2]; mostrarPinzaActual(); drawAll(); }
-  m = line.match(/^Muneca en (\d+)/); if (m) { servos.mun = +m[1]; drawAll(); }
-  m = line.match(/^Pinza en (\d+)/); if (m) { servos.pin = +m[1]; syncSlider("sPin", "vPin", +m[1]); mostrarPinzaActual(); drawAll(); }
-  m = line.match(/Muneca cal: recta=(\d+)/);
   if (m) {
-    munecaRecta = +m[1];
-    $("rectaInfo").textContent = `Pon la pinza derecha con el slider y guárdala. Recta guardada: ${munecaRecta}°`;
-    if (current && current.cmd.startsWith("km")) showOk(`✓ Guardado en el robot: muñeca RECTA = ${munecaRecta}°`);
-    drawAll();
+    servos.mun = +m[1]; servos.pin = +m[2];
+    syncSlider("sMun", "vMun", +m[1]); syncSlider("sPin", "vPin", +m[2]); mostrarPinzaActual();
+    setActual({ wr: munecaRecta - servos.mun, gp: gpDe(servos.pin) });
   }
-  m = line.match(/Pinza cal: abierta=(\d+) cerrada=(\d+)/);
-  if (m) {
+  if ((m = line.match(/^Muneca en (\d+)/))) { servos.mun = +m[1]; setActual({ wr: munecaRecta - servos.mun }); }
+  if ((m = line.match(/^Pinza en (\d+)/))) { servos.pin = +m[1]; syncSlider("sPin", "vPin", +m[1]); mostrarPinzaActual(); setActual({ gp: gpDe(servos.pin) }); }
+  if ((m = line.match(/Vel: max=(\d+) acel=(\d+) carga=(\d+)%/))) { SPEED.vel = +m[1]; SPEED.acel = +m[2]; SPEED.carga = +m[3]; }
+  if ((m = line.match(/Muneca cal: recta=(\d+)/))) {
+    munecaRecta = +m[1]; $("rectaVal").textContent = munecaRecta + "°";
+    if (current && current.cmd.startsWith("km")) showOk(`✓ Guardado en el robot: muñeca RECTA = ${munecaRecta}°`);
+  }
+  if ((m = line.match(/Pinza cal: abierta=(\d+) cerrada=(\d+)/))) {
     cal.abierta = +m[1]; cal.cerrada = +m[2];
-    // ¿esta línea es la respuesta a un "guardar"? entonces avisa claro qué se guardó
     const guardo = current && current.kind === "cal" ? current.cmd.slice(0, 2) : null;
     mostrarCal(guardo);
     if (guardo === "ka") showOk(`✓ Guardado en el robot: pinza ABIERTA = ${cal.abierta}°`);
     else if (guardo === "kc") showOk(`✓ Guardado en el robot: pinza CERRADA = ${cal.cerrada}°`);
     else if (guardo === "kr") showOk(`✓ Valores de fábrica: abierta = ${cal.abierta}°, cerrada = ${cal.cerrada}°`);
-    drawAll();
   }
   m = line.match(/X: \S+, pos=-?\d+ \((homeado|sin homear)\)\s+Y: \S+, pos=-?\d+ \((homeado|sin homear)\)\s+Z: \S+, pos=-?\d+ \((homeado|sin homear)\)/);
   if (m) { homed = m[1] === "homeado" && m[2] === "homeado" && m[3] === "homeado"; refreshUi(); }
-
-  if (current) {
-    const r = closes(current.kind, line);
-    if (r !== null) finish(r);
-  }
+  if (current) { const r = closes(current.kind, line); if (r !== null) finish(r); }
 }
 
-// ---------- controles ----------
+// ============================================================================
+//  CONTROLES
+// ============================================================================
 function syncSlider(id, labelId, value) {
   const s = $(id);
-  if (document.activeElement === s) return;   // no lo muevas si el usuario lo está tocando
+  if (document.activeElement === s) return;
   s.value = Math.round(value); $(labelId).textContent = Math.round(value);
 }
 function fmt(v) { return (+v).toFixed(1).replace(/\.0$/, ""); }
+function mostrarPinzaActual() { $("calRaw").textContent = servos.pin + "°"; }
+function mostrarCal(guardo) {
+  $("calInfo").textContent = `Abierta = ${cal.abierta}° · cerrada = ${cal.cerrada}° (guardado en el robot)`;
+  mostrarPinzaActual();
+  $("calA").textContent = cal.abierta + "°"; $("calC").textContent = cal.cerrada + "°";
+  const cajas = guardo === "ka" ? ["calBoxA"] : guardo === "kc" ? ["calBoxC"] : guardo === "kr" ? ["calBoxA", "calBoxC"] : [];
+  cajas.forEach(id => { $(id).classList.add("flash"); setTimeout(() => $(id).classList.remove("flash"), 2500); });
+}
 
 $("btnConnect").onclick = () => connected ? disconnect() : connect();
-// Salida de emergencia: si la app se queda esperando una respuesta que no llega, tocar el
-// letrero de estado deja de esperarla (no detiene el robot: para eso está PARO).
 $("pill").onclick = () => {
   if (!current) return;
   if (!confirm(`¿Dejar de esperar la respuesta de "${current.cmd}"?\n(Esto NO detiene el robot; para eso usa PARO.)`)) return;
   log("er", `Se dejó de esperar "${current.cmd}"`);
-  clearTimeout(timer); queue = []; current = null; ghost = null; drawAll();
-  refreshUi();
+  clearTimeout(timer); queue = []; current = null; freeze(); refreshUi();
 };
 $("btnHome").onclick = () => { homed = false; refreshUi(); enqueue("h", "home"); };
 $("stop").onclick = () => {
-  // El paro no espera la cola: sale al instante, aunque el robot se esté moviendo.
   clearQueue(); homed = false;
-  log("tx", "p (PARO)");
-  writeRaw("p").catch(() => {});
+  if (connected) { log("tx", "p (PARO)"); writeRaw("p").catch(() => {}); }
   refreshUi();
 };
 $("btnPunto").onclick = () => {
@@ -469,17 +1363,31 @@ $("btnPunto").onclick = () => {
 };
 document.querySelectorAll("[data-cmd]").forEach(b => b.onclick = () => enqueue(b.dataset.cmd));
 
-// Sliders: muestran el valor mientras se arrastran y mandan el comando al soltar.
-[["sProx", "vProx"], ["sCodo", "vCodo"], ["sZ", "vZ"], ["sMun", "vMun"], ["sPin", "vPin"]].forEach(([s, v]) => {
-  $(s).addEventListener("input", () => $(v).textContent = $(s).value);
+[["sProx", "vProx"], ["sCodo", "vCodo"], ["sZ", "vZ"], ["sMun", "vMun"], ["sPin", "vPin"]].forEach(([s, v]) =>
+  $(s).addEventListener("input", () => $(v).textContent = $(s).value));
+const sl = id => +$(id).value;
+$("sProx").addEventListener("change", () => brazoSlider());
+$("sCodo").addEventListener("change", () => brazoSlider());
+function brazoSlider() {
+  const a1 = sl("sProx"), a2 = sl("sCodo");
+  if (!poseValida(a1, a2)) { showError("Fuera de límite: " + motivo(a1, a2)); syncSlider("sProx", "vProx", shown.sh); syncSlider("sCodo", "vCodo", shown.el); return; }
+  mandar({ sh: a1, el: a2 }, `a${a1},${a2}`, "brazo");
+}
+$("sZ").addEventListener("change", () => mandar({ depth: sl("sZ") }, `gz${sl("sZ")}`, "z"));
+$("sMun").addEventListener("change", () => mandar({ wr: munecaRecta - sl("sMun") }, `sm${sl("sMun")}`, "muneca"));
+$("sPin").addEventListener("change", () => mandar({ gp: gpDe(sl("sPin")) }, `sp${sl("sPin")}`, "pinza"));
+$("btnAbrir").onclick = () => mandar({ gp: 1 }, `sp${cal.abierta}`, "pinza");
+$("btnCerrar").onclick = () => mandar({ gp: 0 }, `sp${cal.cerrada}`, "pinza");
+$("btnRecta").onclick = () => mandar({ wr: 0 }, `sm${munecaRecta}`, "muneca");
+$("btnGuardarRecta").onclick = () => enqueue("km", "cal");
+document.querySelectorAll("[data-nudge]").forEach(b => b.onclick = () => {
+  const v = clamp(servos.pin + +b.dataset.nudge, 0, 180);
+  servos.pin = v; mostrarPinzaActual(); syncSlider("sPin", "vPin", v);
+  enqueueKey(`sp${v}`, "servo", "pinza");
 });
-$("sProx").addEventListener("change", sendAngles);
-$("sCodo").addEventListener("change", sendAngles);
-function sendAngles() { enqueue(`a${$("sProx").value},${$("sCodo").value}`, "move"); }
-$("sZ").addEventListener("change", () => enqueue(`gz${$("sZ").value}`, "move"));
-$("sMun").addEventListener("change", () => enqueue(`sm${$("sMun").value}`, "servo"));
-$("sPin").addEventListener("change", () => enqueue(`sp${$("sPin").value}`, "servo"));
-
+$("btnGuardarA").onclick = () => enqueue("ka", "cal");
+$("btnGuardarC").onclick = () => enqueue("kc", "cal");
+$("btnCalFab").onclick = () => { if (confirm("¿Regresar la pinza a abierta = 140 y cerrada = 30?")) enqueue("kr", "cal"); };
 function sendTyped() {
   const c = $("cmdIn").value.trim();
   if (!c) return;
@@ -489,613 +1397,25 @@ function sendTyped() {
 }
 $("btnSend").onclick = sendTyped;
 $("cmdIn").addEventListener("keydown", e => { if (e.key === "Enter") sendTyped(); });
-
-document.querySelectorAll(".tabs button").forEach(t => t.onclick = () => {
-  document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("active", b === t));
-  document.querySelectorAll(".tab").forEach(p => p.classList.toggle("active", p.id === t.dataset.tab));
-  if (t.dataset.tab === "tBrazo") drawAll();
+document.querySelectorAll("#sheet .tabs button[data-tab]").forEach(t => t.onclick = () => {
+  const folded = $("sheet").classList.contains("folded");
+  if (!folded && t.classList.contains("on")) { $("btnFold").onclick(); return; }   // tocar la abierta = plegar
+  document.querySelectorAll("#sheet .tabs button[data-tab]").forEach(b => b.classList.toggle("on", b === t));
+  document.querySelectorAll(".tab").forEach(p => p.classList.toggle("on", p.id === t.dataset.tab));
+  if (folded) $("btnFold").onclick();
 });
 
-
-// ============================================================================
-//  VISTA DEL BRAZO: dibujar el robot y moverlo arrastrando el dibujo
-// ============================================================================
-// Geometría y límites: los mismos que el firmware (scara_final.cpp).
-const L1 = 93.0, L2 = 106.5, Z_MAX = 134;
-const X_CERO = 91.55, Y_CERO = 63.1, ARRASTRE = 0.434, TOL = 0.5;
-// El switch del distal va en el brazo proximal: el codo llega (horario) hasta la pose de home.
-const CODO_SWITCH = -(Y_CERO + (1 - ARRASTRE) * X_CERO);   // -114.9°
-const RAD = Math.PI / 180;
-
-const robot = { a1: 0, a2: 0, z: 0, known: false };  // última pose real que reportó el robot
-let ghost = null;   // pose que se está arrastrando: {a1, a2, z, valid}
-let drag = null;    // arrastre en curso: {mode: "pinza" | "prox" | "dist" | "z", ...}
-let showCoords = true;
-try { showCoords = localStorage.getItem("scaraCoords") !== "0"; } catch (e) {}
-
-// Igual que poseValida() del firmware
-function poseValida(a1, a2) {
-  if (X_CERO - a1 < 0) return false;                       // más allá del switch del proximal
-  if (a2 < CODO_SWITCH - TOL) return false;               // el distal toparía con su switch
-  if (a1 < -90 - TOL || a1 > 90 + TOL) return false;
-  if (a2 < -120 - TOL || a2 > 120 + TOL) return false;
-  if (a1 + a2 > 180 + TOL) return false;
-  if (a1 + a2 < -180 - TOL) return false;                 // la pinza pegaría con la columna Z
-  return true;
-}
-function fk(a1, a2) {
-  const ex = L1 * Math.cos(a1 * RAD), ey = L1 * Math.sin(a1 * RAD);
-  return { ex, ey, tx: ex + L2 * Math.cos((a1 + a2) * RAD), ty: ey + L2 * Math.sin((a1 + a2) * RAD) };
-}
-function norm180(a) { while (a > 180) a -= 360; while (a < -180) a += 360; return a; }
-// Las dos soluciones de la cinemática inversa (codo a un lado o al otro)
-function ik(x, y) {
-  let c = (x * x + y * y - L1 * L1 - L2 * L2) / (2 * L1 * L2);
-  if (c > 1 && c < 1.001) c = 1;
-  if (c > 1 || c < -1) return [];
-  return [-1, 1].map(lado => {
-    const a2 = lado * Math.acos(c) / RAD;
-    const a1 = norm180(Math.atan2(y, x) / RAD - Math.atan2(L2 * Math.sin(a2 * RAD), L1 + L2 * Math.cos(a2 * RAD)) / RAD);
-    return { a1, a2 };
-  });
-}
-
-// ---------- vista superior: x = frente (arriba en la pantalla), y = izquierda ----------
-const cvTop = $("cvTop"), cvSide = $("cvSide");
-
-// Colores y formas: los mismos del dibujo de la interfaz de la compu (arm_canvas.py / arm_side_canvas.py)
-const C = {
-  canvas: "#0A0C0F", grid: "#1B222C", border: "#232C38", borderHi: "#2C3746", textLo: "#8A97A8",
-  body: "#6B7280", bodyHi: "#9CA3AF", bodyLo: "#454B56", black: "#191D23", outline: "#0D1014",
-  silverHi: "#EEF3F8", silver: "#C4CDD8", silverDk: "#8E99A6", screw: "#59626E", slot: "#3A424E",
-  servo: "#4A7BE0", servoHi: "#6E99F0", servoDk: "#2B4A94", accent: "#35C8DC", danger: "#F04A46",
-};
-const U = 0.75;                                  // mm por unidad de dibujo
-const L1U = L1 / U, L2U = L2 / U;                // largo de los eslabones en unidades de dibujo
-const servos = { mun: 90, pin: 90 };             // último valor de los servos que reportó el robot
-
-// Qué se mueve al arrastrar (lo elige el usuario con los botones de arriba)
-let modo = "pinza";
-try { modo = localStorage.getItem("scaraModo") || "pinza"; } catch (e) {}
-
-// Muñeca: el ángulo del servo con la pinza derecha lo guarda el robot (km). El servo gira al
-// revés que el dibujo, por eso es recta - ángulo.
-let munecaRecta = 73;
-function munecaRel() { return munecaRecta - servos.mun; }
-// Calibración de la pinza: la guarda el ROBOT (flash del ESP32) y llega con "?" / ka / kc
-// Pinza MG90S: más chico = cerrar. Valores de fábrica del firmware; los reales llegan del robot.
-const cal = { abierta: 140, cerrada: 30 };
-function pinzaAbierta() {   // 0 = cerrada .. 1 = abierta, según la calibración
-  const span = cal.abierta - cal.cerrada;
-  return span ? Math.max(0, Math.min(1, (servos.pin - cal.cerrada) / span)) : 0.5;
-}
-
-function rr(ctx, x, y, w, h, r) {                // rectángulo redondeado (sin depender de ctx.roundRect)
-  ctx.beginPath();
-  ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
-}
-function circ(ctx, x, y, r) { ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); }
-function puntos(ctx, w, h, paso) {               // fondo de puntitos como en la compu
-  if (!(paso >= 5)) return;                      // (evita un ciclo infinito si el lienzo aún no tiene tamaño)
-  ctx.fillStyle = C.grid;
-  for (let y = paso / 2; y < h; y += paso) for (let x = paso / 2; x < w; x += paso) ctx.fillRect(x - 1, y - 1, 2, 2);
-}
-
-// ---------- vista superior: x = frente (arriba en la pantalla), y = izquierda ----------
-function topFrame() {
-  const w = cvTop.clientWidth, h = cvTop.clientHeight;
-  const cy = h * 0.62;
-  const s = Math.min(w / 2, cy) / 240;           // px por mm (deja lugar para la pinza)
-  return { w, h, s, cx: w / 2, cy };
-}
-function toScreen(f, x, y) { return [f.cx - y * f.s, f.cy - x * f.s]; }
-function toWorld(f, sx, sy) { return [(f.cy - sy) / f.s, (f.cx - sx) / f.s]; }
-
-function prepCanvas(cv) {
-  const dpr = window.devicePixelRatio || 1;
-  const w = cv.clientWidth, h = cv.clientHeight;
-  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
-    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-  }
-  const ctx = cv.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = C.canvas; ctx.fillRect(0, 0, w, h);
-  return ctx;
-}
-
-// Zona que alcanza la pinza respetando los límites (se calcula una sola vez, 2 mm por pixel)
-let zonaImg = null;
-function zona() {
-  if (zonaImg) return zonaImg;
-  const n = 210, half = 210, paso = 2 * half / n;
-  const c = document.createElement("canvas"); c.width = n; c.height = n;
-  const cx = c.getContext("2d"), img = cx.createImageData(n, n);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    // pixel (i, j): i hacia la izquierda de la pantalla = +y; j hacia abajo = −x
-    const y = half - (i + 0.5) * paso, x = half - (j + 0.5) * paso;
-    if (ik(x, y).some(q => poseValida(q.a1, q.a2))) {
-      const k = (j * n + i) * 4; img.data[k] = 53; img.data[k + 1] = 200; img.data[k + 2] = 220; img.data[k + 3] = 34;
-    }
-  }
-  cx.putImageData(img, 0, 0);
-  return (zonaImg = c);
-}
-function drawCoords(ctx, f) {
-  ctx.save();
-  const [zx, zy] = toScreen(f, 210, 210);                  // esquina arriba-izquierda (x frente, y izq.)
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(zona(), zx, zy, 420 * f.s, 420 * f.s);
-  ctx.fillStyle = "rgba(53,200,220,0.75)"; ctx.font = "11px -apple-system, sans-serif";
-  ctx.fillText("zona sombreada = donde llega la pinza", 8, f.h - 8);
-  ctx.strokeStyle = "rgba(255,255,255,0.05)"; ctx.lineWidth = 1;          // cuadrícula cada 25 mm
-  for (let m = -275; m <= 275; m += 25) {
-    let [ax, ay] = toScreen(f, m, -275), [bx, by] = toScreen(f, m, 275);
-    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
-    [ax, ay] = toScreen(f, -275, m); [bx, by] = toScreen(f, 275, m);
-    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
-  }
-  ctx.strokeStyle = "rgba(53,200,220,0.55)"; ctx.lineWidth = 1.5;         // ejes
-  ctx.beginPath(); ctx.moveTo(f.cx, f.h); ctx.lineTo(f.cx, 6); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(f.w - 4, f.cy); ctx.lineTo(4, f.cy); ctx.stroke();
-  ctx.fillStyle = "rgba(111,227,242,0.95)"; ctx.font = "600 11px -apple-system, sans-serif";
-  ctx.fillText("x (frente)", f.cx + 5, 14);
-  ctx.fillText("y (izq.)", 6, f.cy - 6);
-  ctx.fillStyle = "rgba(255,255,255,0.5)"; ctx.font = "10px ui-monospace, Menlo, monospace";
-  for (let m = 50; m <= 200; m += 50) {                                    // marcas cada 50 mm
-    let [sx, sy] = toScreen(f, m, 0);
-    if (sy > 18) { ctx.fillText(m, sx + 4, sy + 3); ctx.fillRect(sx - 3, sy, 6, 1); }
-    [sx, sy] = toScreen(f, -m, 0);
-    if (sy < f.h - 4) { ctx.fillText(-m, sx + 4, sy + 3); ctx.fillRect(sx - 3, sy, 6, 1); }
-    [sx, sy] = toScreen(f, 0, m);
-    if (sx > 10) { ctx.fillText(m, sx - 8, sy + 13); ctx.fillRect(sx, sy - 3, 1, 6); }
-    [sx, sy] = toScreen(f, 0, -m);
-    if (sx < f.w - 10) { ctx.fillText(-m, sx - 10, sy + 13); ctx.fillRect(sx, sy - 3, 1, 6); }
-  }
-  ctx.restore();
-}
-function drawReach(ctx, f) {                     // círculos de alcance máximo y mínimo
-  ctx.save(); ctx.lineWidth = 1.2;
-  ctx.setLineDash([3, 7]); ctx.strokeStyle = C.borderHi; circ(ctx, f.cx, f.cy, (L1 + L2) * f.s); ctx.stroke();
-  ctx.setLineDash([2, 8]); ctx.strokeStyle = C.grid; circ(ctx, f.cx, f.cy, (L2 - L1) * f.s); ctx.stroke();
-  ctx.restore();
-}
-
-// Eslabón visto desde arriba: w0 = medio ancho en la articulación, w1 = medio ancho en la punta
-function linkPath(ctx, L, w0, w1, e) {
-  ctx.beginPath();
-  ctx.moveTo(0, -w0); ctx.lineTo(L - e, -w1); ctx.quadraticCurveTo(L, -w1, L, 0);
-  ctx.quadraticCurveTo(L, w1, L - e, w1); ctx.lineTo(0, w0);
-  ctx.quadraticCurveTo(-w0, w0, -w0, 0); ctx.quadraticCurveTo(-w0, -w0, 0, -w0); ctx.closePath();
-}
-function drawLink(ctx, L, big, st) {
-  const [w0, w1, e] = big ? [26, 20, 18] : [21, 17, 15];
-  linkPath(ctx, L, w0, w1, e);
-  ctx.fillStyle = C.body; ctx.fill();
-  ctx.lineWidth = 3; ctx.strokeStyle = st.edge; ctx.stroke();
-  // brillo arriba y sombra abajo (como en la compu)
-  const [a, b, c, d, ee, inner] = big ? [19, 14, 5, 9, 20, 9] : [15, 11, 4, 8, 17, 7];
-  [[-1, C.bodyHi, 0.55], [1, C.bodyLo, 0.5]].forEach(([s, col, al]) => {
-    ctx.beginPath();
-    ctx.moveTo(4, s * a); ctx.lineTo(L - ee, s * b); ctx.quadraticCurveTo(L - d, s * b, L - d, s * c);
-    ctx.lineTo(4, s * inner); ctx.closePath();
-    ctx.globalAlpha = st.alpha * al; ctx.fillStyle = col; ctx.fill(); ctx.globalAlpha = st.alpha;
-  });
-  const r = big ? 5 : 4.4;
-  (big ? [0.29, 0.74] : [0.34, 0.72]).forEach(k => drawScrew(ctx, L * k, 0, r));
-  if (st.hl) {                                   // resaltar la pieza que se va a mover
-    linkPath(ctx, L, w0, w1, e);
-    ctx.lineWidth = 5; ctx.strokeStyle = st.hlColor; ctx.stroke();
-  }
-}
-function drawScrew(ctx, x, y, r) {
-  circ(ctx, x, y, r); ctx.fillStyle = C.screw; ctx.fill();
-  ctx.lineWidth = 1; ctx.strokeStyle = C.outline; ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(x - r * 0.7, y); ctx.lineTo(x + r * 0.7, y);
-  ctx.lineWidth = 1.6; ctx.strokeStyle = C.slot; ctx.stroke();
-}
-function drawBearing(ctx, ro, rs, rm, rc, st) {
-  circ(ctx, 0, 0, ro); ctx.fillStyle = C.black; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = st.edge; ctx.stroke();
-  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rs);
-  g.addColorStop(0, C.silverHi); g.addColorStop(1, C.silverDk);
-  circ(ctx, 0, 0, rs); ctx.fillStyle = g; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = C.screw; ctx.stroke();
-  circ(ctx, 0, 0, rm); ctx.fillStyle = C.silverDk; ctx.fill();
-  circ(ctx, 0, 0, rc); ctx.fillStyle = C.screw; ctx.fill(); ctx.lineWidth = 0.8; ctx.strokeStyle = C.slot; ctx.stroke();
-}
-function drawBase(ctx) {
-  circ(ctx, 0, 0, 54); ctx.fillStyle = C.black; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = C.outline; ctx.stroke();
-  circ(ctx, 0, 0, 44); ctx.lineWidth = 1.5; ctx.strokeStyle = C.borderHi; ctx.stroke();
-  ctx.fillStyle = C.screw;
-  for (let i = 0; i < 6; i++) { circ(ctx, 46 * Math.cos(i * Math.PI / 3), 46 * Math.sin(i * Math.PI / 3), 3.4); ctx.fill(); }
-}
-function drawJaw(ctx, off, st) {
-  ctx.save(); ctx.translate(0, off); if (off < 0) ctx.scale(1, -1);
-  rr(ctx, 0, -11, 33, 11, 3); ctx.fillStyle = C.body; ctx.fill(); ctx.lineWidth = 2.2; ctx.strokeStyle = st.edge; ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(32, -11); ctx.lineTo(47, -8.5); ctx.lineTo(47, -2.5); ctx.lineTo(32, 0); ctx.closePath();
-  ctx.fillStyle = C.black; ctx.fill(); ctx.stroke();
-  ctx.restore();
-}
-function drawGripper(ctx, st) {
-  rr(ctx, -15, -19, 31, 38, 5); ctx.fillStyle = C.servo; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = st.edge; ctx.stroke();
-  ctx.globalAlpha = st.alpha * 0.7; rr(ctx, -11, -15, 23, 11, 3); ctx.fillStyle = C.servoHi; ctx.fill(); ctx.globalAlpha = st.alpha;
-  ctx.fillStyle = C.servoDk; circ(ctx, -9, 13, 2.2); ctx.fill(); circ(ctx, 10, 13, 2.2); ctx.fill();
-  ctx.save();
-  ctx.rotate(-munecaRel() * RAD);                // giro de la muñeca (antihorario +)
-  const gap = 5 + pinzaAbierta() * 20;
-  drawJaw(ctx, gap, st); drawJaw(ctx, -gap, st);
-  circ(ctx, 0, 0, 9); ctx.fillStyle = C.servoDk; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = st.edge; ctx.stroke();
-  circ(ctx, 0, 0, 3.5); ctx.fillStyle = C.silver; ctx.fill();
-  ctx.restore();
-  // mira en el punto que controla el firmware (eje de la punta del distal)
-  ctx.save(); ctx.setLineDash([2, 4]); ctx.lineWidth = st.hl ? 2 : 1; ctx.strokeStyle = st.hl ? st.hlColor : C.accent;
-  circ(ctx, 0, 0, st.hl ? 22 : 16); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(-26, 0); ctx.lineTo(26, 0); ctx.moveTo(0, -26); ctx.lineTo(0, 26); ctx.stroke();
-  ctx.restore();
-}
-
-// Dibuja el robot completo en la pose (a1, a2). st: {alpha, edge, hl: "pinza"|"prox"|"dist"|null, hlColor}
-function drawRobot(ctx, f, a1, a2, st) {
-  const dir = a => Math.atan2(-Math.cos(a * RAD), -Math.sin(a * RAD));   // ángulo en pantalla de un eslabón
-  const p = fk(a1, a2);
-  ctx.save();
-  ctx.globalAlpha = st.alpha;
-  ctx.translate(f.cx, f.cy); ctx.scale(f.s * U, f.s * U);
-  ctx.rotate(dir(a1));
-  drawLink(ctx, L1U, true, { ...st, hl: st.hl === "prox" });
-  drawBearing(ctx, 24, 15, 6.5, 3, st);
-  ctx.translate(L1U, 0); ctx.rotate(dir(a1 + a2) - dir(a1));          // al codo
-  drawLink(ctx, L2U, false, { ...st, hl: st.hl === "dist" });
-  drawBearing(ctx, 21, 13, 5.5, 2.6, st);
-  ctx.translate(L2U, 0);
-  drawGripper(ctx, { ...st, hl: st.hl === "pinza" });
-  ctx.restore();
-  return p;
-}
-
-function drawTop() {
-  const ctx = prepCanvas(cvTop), f = topFrame();
-  puntos(ctx, f.w, f.h, 26 * f.s * U * 1.33);
-  if (showCoords) drawCoords(ctx, f);
-  drawReach(ctx, f);
-  ctx.save(); ctx.translate(f.cx, f.cy); ctx.scale(f.s * U, f.s * U); drawBase(ctx); ctx.restore();
-  if (!robot.known) {
-    ctx.fillStyle = C.textLo; ctx.font = "13px -apple-system, sans-serif"; ctx.textAlign = "center";
-    ctx.fillText(connected ? "Pide el estado (?) o haz HOME" : "Conecta el robot", f.cx, f.cy + 60);
-    ctx.textAlign = "start";
-    return;
-  }
-  if (ghost) {
-    // el robot real queda tenue atrás; el que se arrastra se dibuja completo
-    drawRobot(ctx, f, robot.a1, robot.a2, { alpha: 0.28, edge: C.outline, hl: null });
-    const bad = !ghost.valid;
-    const p = drawRobot(ctx, f, ghost.a1, ghost.a2,
-      { alpha: 1, edge: bad ? C.danger : C.outline, hl: modo, hlColor: bad ? C.danger : C.accent });
-    if (showCoords) {                            // líneas guía desde la punta hasta los ejes
-      const [tx, ty] = toScreen(f, p.tx, p.ty);
-      ctx.save(); ctx.setLineDash([3, 4]); ctx.strokeStyle = "rgba(111,227,242,0.7)"; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(f.cx, ty); ctx.moveTo(tx, ty); ctx.lineTo(tx, f.cy); ctx.stroke();
-      ctx.restore();
-    }
-  } else {
-    drawRobot(ctx, f, robot.a1, robot.a2, { alpha: 1, edge: C.outline, hl: modo, hlColor: C.accent });
-  }
-}
-
-// ---------- vista lateral (Z): columna con tornillo, carro y brazo de perfil ----------
-// Mismo dibujo que arm_side_canvas.py. Z = 0 arriba (home), 134 = lo más abajo.
-const SV_W = 420, SV_H = 500, Z_TOP_DY = -288, Z_TRAVEL = 324, ARM_Y = 384;  // ARM_Y: altura del brazo en el carro
-function sideFrame() {
-  const w = cvSide.clientWidth, h = cvSide.clientHeight;
-  const sc = Math.min(w / SV_W, h / SV_H);
-  return { w, h, sc, ox: (w - SV_W * sc) / 2, oy: (h - SV_H * sc) / 2 };
-}
-function zDy(z) { return Z_TOP_DY + Math.max(0, Math.min(Z_MAX, z)) / Z_MAX * Z_TRAVEL; }
-
-function drawFrame(ctx) {
-  ctx.fillStyle = "rgba(0,0,0,0.85)"; ctx.beginPath(); ctx.ellipse(146, 486, 120, 9, 0, 0, 2 * Math.PI); ctx.fill();
-  ctx.lineWidth = 2.5; ctx.strokeStyle = C.outline;
-  rr(ctx, 46, 452, 200, 30, 6); ctx.fillStyle = C.black; ctx.fill(); ctx.stroke();
-  rr(ctx, 52, 455, 188, 5, 2.5); ctx.fillStyle = C.borderHi; ctx.fill();
-  rr(ctx, 112, 40, 70, 30, 5); ctx.fillStyle = C.black; ctx.fill(); ctx.stroke();
-  rr(ctx, 124, 10, 46, 32, 4); ctx.fillStyle = "#222B37"; ctx.fill(); ctx.stroke();       // motor Z
-  rr(ctx, 130, 15, 34, 6, 3); ctx.fillStyle = "rgba(196,205,216,0.5)"; ctx.fill();
-  const g = ctx.createLinearGradient(120, 0, 174, 0);
-  g.addColorStop(0, "#2A3341"); g.addColorStop(0.45, C.black); g.addColorStop(1, C.outline);
-  rr(ctx, 120, 60, 54, 396, 4); ctx.fillStyle = g; ctx.fill(); ctx.stroke();               // columna
-  ctx.fillStyle = "rgba(57,67,79,0.7)"; rr(ctx, 124, 64, 6, 388, 3); ctx.fill(); rr(ctx, 164, 64, 6, 388, 3); ctx.fill();
-  rr(ctx, 140, 66, 15, 384, 2); ctx.fillStyle = C.silverDk; ctx.fill(); ctx.lineWidth = 1.2; ctx.stroke();   // tornillo
-  ctx.save(); ctx.beginPath(); ctx.rect(140, 66, 15, 384); ctx.clip();
-  for (let y = 66 - 15; y < 450 + 15; y += 13) {
-    ctx.strokeStyle = "rgba(238,243,248,0.55)"; ctx.lineWidth = 2.4;
-    ctx.beginPath(); ctx.moveTo(138, y + 15); ctx.lineTo(157, y - 2); ctx.stroke();
-    ctx.strokeStyle = "rgba(142,153,166,0.7)"; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(138, y + 20); ctx.lineTo(157, y + 3); ctx.stroke();
-  }
-  ctx.restore();
-}
-function drawCarriage(ctx, edge, hl) {
-  ctx.lineWidth = 2.5; ctx.strokeStyle = edge;
-  rr(ctx, 104, 362, 88, 48, 7); ctx.fillStyle = "#222B37"; ctx.fill(); ctx.stroke();
-  rr(ctx, 132, 368, 31, 36, 4); ctx.fillStyle = C.silverDk; ctx.fill(); ctx.lineWidth = 1.8; ctx.stroke();
-  rr(ctx, 136, 372, 23, 4, 2); ctx.fillStyle = "rgba(238,243,248,0.7)"; ctx.fill();
-  [374, 398].forEach(y => { circ(ctx, 113, y, 4.2); ctx.fillStyle = C.screw; ctx.fill(); ctx.lineWidth = 1; ctx.stroke(); });
-  // brazo de perfil: proximal, codo, distal
-  ctx.lineWidth = 3; ctx.strokeStyle = edge;
-  rr(ctx, 186, 370, 116, 28, 9); ctx.fillStyle = C.body; ctx.fill(); ctx.stroke();
-  rr(ctx, 192, 374, 102, 6, 3); ctx.fillStyle = "rgba(156,163,175,0.6)"; ctx.fill();
-  rr(ctx, 192, 390, 102, 5, 2.5); ctx.fillStyle = "rgba(69,75,86,0.55)"; ctx.fill();
-  circ(ctx, 222, 384, 4.4); ctx.fillStyle = C.screw; ctx.fill(); ctx.lineWidth = 1; ctx.stroke();
-  circ(ctx, 296, 388, 17); ctx.fillStyle = C.black; ctx.fill(); ctx.lineWidth = 2.2; ctx.stroke();
-  circ(ctx, 296, 388, 9); ctx.fillStyle = C.silver; ctx.fill();
-  circ(ctx, 296, 388, 3); ctx.fillStyle = C.silverDk; ctx.fill();
-  ctx.lineWidth = 3;
-  rr(ctx, 290, 386, 92, 24, 8); ctx.fillStyle = C.body; ctx.fill(); ctx.stroke();
-  rr(ctx, 296, 390, 78, 5, 2.5); ctx.fillStyle = "rgba(156,163,175,0.6)"; ctx.fill();
-  circ(ctx, 342, 398, 4); ctx.fillStyle = C.screw; ctx.fill(); ctx.lineWidth = 1; ctx.stroke();
-  // pinza de perfil
-  ctx.lineWidth = 2.5;
-  rr(ctx, 356, 404, 34, 40, 5); ctx.fillStyle = C.servo; ctx.fill(); ctx.stroke();
-  rr(ctx, 361, 409, 24, 10, 3); ctx.fillStyle = "rgba(110,153,240,0.7)"; ctx.fill();
-  ctx.fillStyle = C.servoDk; circ(ctx, 362, 438, 2.2); ctx.fill(); circ(ctx, 384, 438, 2.2); ctx.fill();
-  circ(ctx, 373, 446, 8); ctx.fillStyle = C.servoDk; ctx.fill(); ctx.lineWidth = 1.5; ctx.stroke();
-  circ(ctx, 373, 446, 3); ctx.fillStyle = C.silver; ctx.fill();
-  const sx = Math.max(0.16, Math.abs(Math.cos(munecaRel() * RAD)));
-  const gap = 7 + pinzaAbierta() * 17;
-  ctx.save(); ctx.translate(373, 452); ctx.scale(sx, 1);
-  [-gap, gap].forEach(off => {
-    rr(ctx, off - 6, 0, 12, 28, 3); ctx.fillStyle = C.body; ctx.fill(); ctx.lineWidth = 2.2; ctx.strokeStyle = edge; ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(off - 6, 27); ctx.lineTo(off + 6, 27); ctx.lineTo(off + 3.5, 44); ctx.lineTo(off - 3.5, 44); ctx.closePath();
-    ctx.fillStyle = C.black; ctx.fill(); ctx.stroke();
-  });
-  ctx.restore();
-  if (hl) { rr(ctx, 100, 358, 96, 56, 9); ctx.lineWidth = 4; ctx.strokeStyle = hl; ctx.stroke(); }
-}
-
-function drawSide() {
-  const ctx = prepCanvas(cvSide), f = sideFrame();
-  puntos(ctx, f.w, f.h, 26 * f.sc);
-  ctx.save(); ctx.translate(f.ox, f.oy); ctx.scale(f.sc, f.sc);
-  const zReal = robot.known ? robot.z : 0;
-  const zVer = ghost ? ghost.z : zReal;
-  // escala de Z (0 arriba, 134 abajo)
-  ctx.strokeStyle = C.borderHi; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(96, ARM_Y + zDy(0)); ctx.lineTo(96, ARM_Y + zDy(Z_MAX)); ctx.stroke();
-  if (showCoords) {
-    ctx.fillStyle = C.textLo; ctx.font = `${Math.round(11 / f.sc)}px ui-monospace, Menlo, monospace`;
-    ctx.textAlign = "right";
-    [0, 25, 50, 75, 100, Z_MAX].forEach(z => {
-      const ty = ARM_Y + zDy(z);
-      ctx.fillRect(86, ty - 0.5, 10, 1.5); ctx.fillText(z, 82, ty + 5);
-    });
-    ctx.textAlign = "start"; ctx.fillStyle = "rgba(111,227,242,0.95)";
-    ctx.fillText("z ↓ mm", 4, 30);
-  }
-  drawFrame(ctx);
-  if (robot.known) {
-    const mueve = ghost && Math.abs(ghost.z - robot.z) >= 1;
-    if (mueve) {
-      ctx.save(); ctx.globalAlpha = 0.28; ctx.translate(0, zDy(zReal)); drawCarriage(ctx, C.outline, null); ctx.restore();
-    }
-    const dy = zDy(mueve ? zVer : zReal);
-    ctx.save(); ctx.setLineDash([3, 6]); ctx.strokeStyle = C.accent; ctx.lineWidth = 1;     // marca de altura
-    ctx.beginPath(); ctx.moveTo(96, ARM_Y + dy); ctx.lineTo(410, ARM_Y + dy); ctx.stroke(); ctx.restore();
-    ctx.fillStyle = C.accent; ctx.beginPath(); ctx.moveTo(86, ARM_Y - 5 + dy); ctx.lineTo(96, ARM_Y + dy); ctx.lineTo(86, ARM_Y + 5 + dy); ctx.fill();
-    ctx.save(); ctx.translate(0, dy);
-    drawCarriage(ctx, C.outline, drag && drag.mode === "z" ? C.accent : null);
-    ctx.restore();
-  }
-  ctx.restore();
-}
-
-function drawAll() {
-  if (cvTop.clientWidth) {
-    cvTop.style.height = Math.round(cvTop.clientWidth * 1.0) + "px";
-    cvSide.style.height = Math.round(Math.min(260, cvSide.clientWidth * 0.62)) + "px";
-  }
-  drawTop(); drawSide(); updateTarget();
-}
-
-function updateTarget() {
-  const el = $("target");
-  if (!robot.known) { el.innerHTML = ""; return; }
-  const p = ghost || robot;
-  const t = fk(p.a1, p.a2);
-  el.className = ghost && ghost.razon ? "bad" : "";
-  el.innerHTML = (ghost && ghost.razon ? `Se detuvo en el límite: ${ghost.razon}<br>` : "") +
-    (ghost ? "Destino: " : "Robot: ") +
-    `<b>x ${t.tx.toFixed(1)}  y ${t.ty.toFixed(1)}  z ${(p.z).toFixed(1)} mm</b><br>` +
-    `proximal ${p.a1.toFixed(1)}°  codo ${p.a2.toFixed(1)}°`;
-}
-
-// ---------- arrastrar ----------
-// El dedo puede ir en cualquier parte del dibujo: se mueve SOLO la pieza elegida arriba
-// (Pinza / Proximal / Distal), y se mueve lo mismo que el dedo (no salta a donde tocas).
-function puntoEvento(cv, ev) {
-  const r = cv.getBoundingClientRect();
-  return [ev.clientX - r.left, ev.clientY - r.top];
-}
-function puedeMover() {
-  if (!connected) { showError("Primero CONECTA el robot"); return false; }
-  if (!homed) { showError("Primero haz HOME"); return false; }
-  if (!robot.known) { showError("Esperando la posición del robot"); return false; }
-  return true;
-}
-function angulo(x, y, px, py) { return Math.atan2(y - py, x - px) / RAD; }
-
-cvTop.addEventListener("pointerdown", ev => {
-  if (!puedeMover()) return;
-  const f = topFrame(), [x, y] = toWorld(f, ...puntoEvento(cvTop, ev));
-  const base = ghost || robot;
-  ghost = { a1: base.a1, a2: base.a2, z: base.z, valid: poseValida(base.a1, base.a2) };
-  const p = fk(ghost.a1, ghost.a2);
-  drag = { mode: modo, x, y, tx: p.tx, ty: p.ty, a1: ghost.a1, a2: ghost.a2,
-           ang: modo === "prox" ? angulo(x, y, 0, 0) : angulo(x, y, p.ex, p.ey) };
-  cvTop.setPointerCapture(ev.pointerId);
-  drawAll();
-});
-cvTop.addEventListener("pointermove", ev => { if (drag && drag.mode !== "z") moverArrastre(ev); });
-cvTop.addEventListener("pointerup", soltar);
-cvTop.addEventListener("pointercancel", soltar);
-
-// Por qué una pose no se puede (mismo orden que pose_error de la interfaz de la compu)
-function motivo(a1, a2) {
-  if (X_CERO - a1 < 0) return "el proximal pasaría de su switch";
-  if (a2 < CODO_SWITCH - TOL) return `el codo choca con el switch del distal (llega hasta ${CODO_SWITCH.toFixed(0)}°)`;
-  if (a1 < -90 - TOL || a1 > 90 + TOL) return "el proximal solo gira de −90° a 90°";
-  if (a2 < -120 - TOL || a2 > 120 + TOL) return "el codo solo gira de −120° a 120°";
-  if (a1 + a2 > 180 + TOL) return "el distal no puede apuntar más allá de 180°";
-  if (a1 + a2 < -180 - TOL) return "la pinza pegaría con la columna Z";
-  return null;
-}
-function ikValida(x, y, cerca) {
-  const s = ik(x, y).filter(q => poseValida(q.a1, q.a2)).sort((a, b) => Math.abs(a.a2 - cerca) - Math.abs(b.a2 - cerca));
-  return s.length ? s[0] : null;
-}
-// El robot se detiene en el límite: la pose válida más lejana en el camino (t de 0 a 1)
-function masLejos(poseEn) {
-  let lo = 0, hi = 1, mejor = poseEn(0);
-  for (let i = 0; i < 18; i++) {
-    const mid = (lo + hi) / 2, q = poseEn(mid);
-    if (q) { mejor = q; lo = mid; } else hi = mid;
-  }
-  return mejor;
-}
-
-function moverArrastre(ev) {
-  const f = topFrame(), [x, y] = toWorld(f, ...puntoEvento(cvTop, ev));
-  let poseEn, razon = null;
-  if (drag.mode === "pinza") {
-    // la punta se desplaza lo mismo que el dedo; los dos brazos se acomodan (cinemática inversa)
-    drag.tx += x - drag.x; drag.ty += y - drag.y; drag.x = x; drag.y = y;
-    const p = fk(ghost.a1, ghost.a2), sx = p.tx, sy = p.ty, cerca = ghost.a2;
-    poseEn = t => ikValida(sx + (drag.tx - sx) * t, sy + (drag.ty - sy) * t, cerca);
-    if (!poseEn(1)) {
-      const r = Math.hypot(drag.tx, drag.ty);
-      if (r > L1 + L2) razon = "la pinza no llega tan lejos";
-      else if (r < L2 - L1) razon = "punto demasiado pegado a la columna";
-      else { const q = ik(drag.tx, drag.ty).sort((a, b) => Math.abs(a.a2 - cerca) - Math.abs(b.a2 - cerca))[0]; razon = motivo(q.a1, q.a2) || "fuera de límite"; }
-    }
-  } else {
-    // girar un solo brazo alrededor de su articulación, lo mismo que gira el dedo
-    const pivote = drag.mode === "prox" ? [0, 0] : (() => { const p = fk(ghost.a1, ghost.a2); return [p.ex, p.ey]; })();
-    if (Math.hypot(x - pivote[0], y - pivote[1]) < 12) return;  // muy cerca del eje: el ángulo brinca
-    const ang = angulo(x, y, pivote[0], pivote[1]);
-    const d = norm180(ang - drag.ang); drag.ang = ang;
-    const a10 = ghost.a1, a20 = ghost.a2;
-    const val = (a1, a2) => poseValida(a1, a2) ? { a1, a2 } : null;
-    if (drag.mode === "prox") { drag.a1 += d; poseEn = t => val(a10 + (drag.a1 - a10) * t, a20); razon = motivo(drag.a1, a20); }
-    else { drag.a2 += d; poseEn = t => val(a10, a20 + (drag.a2 - a20) * t); razon = motivo(a10, drag.a2); }
-  }
-  const q = razon ? masLejos(poseEn) : poseEn(1);
-  if (q) { ghost.a1 = q.a1; ghost.a2 = q.a2; }
-  ghost.valid = true; ghost.razon = razon;
-  drawAll();
-}
-
-cvSide.addEventListener("pointerdown", ev => {
-  if (!puedeMover()) return;
-  ghost = ghost || { a1: robot.a1, a2: robot.a2, z: robot.z, valid: true };
-  drag = { mode: "z", y: puntoEvento(cvSide, ev)[1], z0: ghost.z };
-  cvSide.setPointerCapture(ev.pointerId);
-  drawAll();
-});
-cvSide.addEventListener("pointermove", ev => {
-  if (!drag || drag.mode !== "z") return;
-  const f = sideFrame(), pxPorMm = f.sc * Z_TRAVEL / Z_MAX;
-  ghost.z = Math.round(Math.max(0, Math.min(Z_MAX, drag.z0 + (puntoEvento(cvSide, ev)[1] - drag.y) / pxPorMm)));
-  drawAll();
-});
-cvSide.addEventListener("pointerup", soltar);
-cvSide.addEventListener("pointercancel", soltar);
-
-// botones de modo
-function ponerModo(m) {
-  modo = m;
-  try { localStorage.setItem("scaraModo", m); } catch (e) {}
-  document.querySelectorAll("#modos button").forEach(b => b.classList.toggle("on", b.dataset.modo === m));
-  drawAll();
-}
-document.querySelectorAll("#modos button").forEach(b => b.onclick = () => ponerModo(b.dataset.modo));
-
-// Al soltar se manda el movimiento (si es válido). El fantasma queda como "destino"
-// hasta que el robot contesta con su pose real.
-function soltar() {
-  if (!drag) return;
-  const mode = drag.mode; drag = null;
-  if (!ghost) return;
-  if (mode === "z") {
-    if (Math.abs(ghost.z - robot.z) >= 1) enqueueKey(`gz${ghost.z}`, "move", "z");
-  } else if (!ghost.valid) {
-    showError("Esa posición se sale de los límites del robot");
-    ghost = null;
-  } else if (Math.abs(ghost.a1 - robot.a1) > 0.3 || Math.abs(ghost.a2 - robot.a2) > 0.3) {
-    enqueueKey(`a${ghost.a1.toFixed(1)},${ghost.a2.toFixed(1)}`, "move", "brazo");
-  }
-  if (ghost && !queue.length && !current) ghost = null;
-  drawAll();
-}
-
-// Como enqueue(), pero si ya hay uno pendiente del mismo tipo lo reemplaza (no se acumulan).
-function enqueueKey(cmd, kind, key) {
-  const pend = queue.find(q => q.key === key);
-  if (pend) { pend.cmd = cmd; return; }
-  queue.push({ cmd, kind, key });
-  dispatch();
-}
-
-// Pose real reportada por el robot (desde onLine)
-function actualizarRobot(a1, a2, z) {
-  robot.a1 = a1; robot.a2 = a2; robot.z = z; robot.known = true;
-  const moviendo = (current && current.kind === "move") || queue.some(q => q.kind === "move");
-  if (!drag && !moviendo) ghost = null;   // ya llegó: quita el fantasma
-  drawAll();
-}
-
-$("btnCoords").onclick = () => {
-  showCoords = !showCoords;
-  try { localStorage.setItem("scaraCoords", showCoords ? "1" : "0"); } catch (e) {}
-  $("btnCoords").classList.toggle("on", showCoords);
-  drawAll();
-};
-$("btnCoords").classList.toggle("on", showCoords);
-
-// ---------- pinza: abrir / cerrar con la calibración, y calibrar ----------
-function mostrarPinzaActual() { $("calRaw").textContent = servos.pin + "°"; }
-function mostrarCal(guardo) {
-  $("calInfo").textContent = `Abierta = ${cal.abierta}° · cerrada = ${cal.cerrada}° (guardado en el robot)`;
-  mostrarPinzaActual();
-  $("calA").textContent = cal.abierta + "°";
-  $("calC").textContent = cal.cerrada + "°";
-  // resalta en verde el valor que se acaba de guardar
-  const cajas = guardo === "ka" ? ["calBoxA"] : guardo === "kc" ? ["calBoxC"] : guardo === "kr" ? ["calBoxA", "calBoxC"] : [];
-  cajas.forEach(id => { $(id).classList.add("flash"); setTimeout(() => $(id).classList.remove("flash"), 2500); });
-}
-function showOk(text) {
-  const b = $("okBanner");
-  b.textContent = text; b.classList.add("show");
-  clearTimeout(showOk.t); showOk.t = setTimeout(() => b.classList.remove("show"), 5000);
-}
-$("btnRecta").onclick = () => enqueue(`sm${munecaRecta}`, "servo");
-$("btnGuardarRecta").onclick = () => enqueue("km", "cal");
-$("btnAbrir").onclick = () => enqueue(`sp${cal.abierta}`, "servo");
-$("btnCerrar").onclick = () => enqueue(`sp${cal.cerrada}`, "servo");
-document.querySelectorAll("[data-nudge]").forEach(b => b.onclick = () => {
-  const v = Math.max(0, Math.min(180, servos.pin + +b.dataset.nudge));
-  servos.pin = v; mostrarPinzaActual(); syncSlider("sPin", "vPin", v); drawAll();
-  enqueueKey(`sp${v}`, "servo", "pinza");   // si picas rápido, solo va el último
-});
-$("btnGuardarA").onclick = () => enqueue("ka", "cal");
-$("btnGuardarC").onclick = () => enqueue("kc", "cal");
-$("btnCalFab").onclick = () => { if (confirm("¿Regresar la pinza a abierta = 140 y cerrada = 30?")) enqueue("kr", "cal"); };
-ponerModo(["pinza", "prox", "dist"].includes(modo) ? modo : "pinza");
-window.addEventListener("resize", drawAll);
-drawAll();
-
-if (!navigator.bluetooth) $("noBle").classList.add("show");
-log("in", "Pulsa CONECTAR y elige SCARA-ESP32S3.");
+// ---------- arranque ----------
+applyPose(R, shown);
+layout();
+goView("34", true);
+mostrarCal(null);
 refreshUi();
+log("in", "Pulsa CONECTAR y elige SCARA-ESP32S3.");
+$("loadMsg").textContent = "";
+$("start").dataset.ready = "1";
+requestAnimationFrame(frame);
+window.__scara = { estado: () => ({ shown, dragMode, ghost, drag, segs: segs.length, view }) };   // para depurar
 </script>
 </body>
 </html>
