@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#0d0e10">
 <title>DUM-E · SCARA</title>
 <!--
-  Última modificación: 2026-12-04 — botón ▶ para repetir la entrada (con la canción desde el principio) sin
+  Última modificación: 2026-12-04 (2) — música todavía más baja mientras habla Jarvis. Antes: botón ▶ para repetir la entrada (con la canción desde el principio) sin
   desconectar el robot; la música baja más mientras habla Jarvis. Antes, 2026-12-01 — música de fondo (la eliges del iPhone una vez, se guarda en el teléfono;
   baja sola mientras habla Jarvis). Antes, 2026-11-30 — rediseño igual a la interfaz de la compu: robot 3D a pantalla completa
   (modelo de Claude Design con materiales industriales), paneles translúcidos encima, mover el robot tocando
@@ -1039,7 +1039,7 @@ document.addEventListener("pointerdown", () => { if (intro && intro.t > 0.6) { i
 //  MÚSICA DE FONDO: la canción la eliges del iPhone una vez y se guarda en el teléfono (no se sube a internet).
 //  Baja sola mientras habla Jarvis.
 // ============================================================================
-const MUSIC_VOL = 0.6, MUSIC_LOW = 0.05;
+const MUSIC_VOL = 0.6, MUSIC_LOW = 0.02;
 let actx = null, gain = null, musicEl = null;
 function db() {
   return new Promise((ok, bad) => {
