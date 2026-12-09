@@ -7,7 +7,8 @@
 <meta name="theme-color" content="#0d0e10">
 <title>DUM-E · SCARA</title>
 <!--
-  Última modificación: 2026-12-08 — ▶ ENTRADA deja la pantalla 'TOCA PARA INICIAR' (no arranca de una);
+  Última modificación: 2026-12-08 (2) — más margen: la música baja antes de que hable Jarvis y se queda baja un
+  poco después. Antes: ▶ ENTRADA deja la pantalla 'TOCA PARA INICIAR' (no arranca de una);
   ✕ cancela. Antes, 2026-12-04 (2) — música todavía más baja mientras habla Jarvis. Antes: botón ▶ para repetir la entrada (con la canción desde el principio) sin
   desconectar el robot; la música baja más mientras habla Jarvis. Antes, 2026-12-01 — música de fondo (la eliges del iPhone una vez, se guarda en el teléfono;
   baja sola mientras habla Jarvis). Antes, 2026-11-30 — rediseño igual a la interfaz de la compu: robot 3D a pantalla completa
@@ -313,8 +314,8 @@ const camera = new THREE.PerspectiveCamera(32, 1, 0.01, 30);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.enablePan = false;
-controls.minDistance = 0.25;
-controls.maxDistance = 3;
+controls.minDistance = 0.2;
+controls.maxDistance = 6;   // (con margen: el encuadre del celular puede quedar lejos)
 
 { // estudio neutro para los reflejos (caja de luz arriba y dos paneles suaves)
   const env = new THREE.Scene();
@@ -1062,14 +1063,28 @@ function audioCtx() {   // se crea dentro de un toque (iOS)
   if (actx.state === "suspended") actx.resume();
   return actx;
 }
-function voiceOn() { return [introAudio, homeAudio].some(a => !a.paused && !a.ended); }
-function duck() {
+let voicePending = false, restoreTimer = null;
+function voiceOn() { return voicePending || [introAudio, homeAudio].some(a => !a.paused && !a.ended); }
+function rampTo(v, secs) {
   if (!gain) return;
-  const t = actx.currentTime, low = voiceOn();
+  const t = actx.currentTime;
   gain.gain.cancelScheduledValues(t); gain.gain.setValueAtTime(gain.gain.value, t);
-  gain.gain.linearRampToValueAtTime(low ? MUSIC_LOW : MUSIC_VOL, t + (low ? 0.35 : 1.4));
+  gain.gain.linearRampToValueAtTime(v, t + secs);
+}
+function duck() {   // con voz: baja ya; sin voz: espera 1.2 s y luego sube despacio
+  clearTimeout(restoreTimer);
+  if (voiceOn()) rampTo(MUSIC_LOW, 0.4);
+  else restoreTimer = setTimeout(() => { if (!voiceOn()) rampTo(MUSIC_VOL, 1.6); }, 1200);
 }
 for (const a of [introAudio, homeAudio]) for (const ev of ["play", "playing", "pause", "ended"]) a.addEventListener(ev, duck);
+// Una voz: si suena la música, primero la baja y 0.6 s después habla Jarvis
+function sayVoice(a) {
+  a.currentTime = 0;
+  if (musicEl && !musicEl.paused && gain) {
+    voicePending = true; duck();
+    setTimeout(() => { voicePending = false; a.play().catch(() => {}); }, 600);
+  } else a.play().catch(() => {});
+}
 async function playSong(blob) {
   if (!audioCtx()) return false;
   if (!musicEl) { musicEl = new Audio(); musicEl.loop = true; actx.createMediaElementSource(musicEl).connect(gain); }
@@ -1339,7 +1354,7 @@ function finish(ok) {
   if (done && done.kind === "home" && done.cmd === "h") {
     homed = ok;
     if (ok) {   // como en la compu: voz y vista 3/4
-      homeAudio.currentTime = 0; homeAudio.play().catch(() => {});
+      sayVoice(homeAudio);
       setDragMode("none"); clearTrail();
     }
   }
